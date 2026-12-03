@@ -1,0 +1,52 @@
+name: Minimal AOrchestra experiment
+
+on:
+  pull_request:
+    paths:
+      - 'experiments/minimal/**'
+      - '.github/workflows/minimal-experiment.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: experiments/minimal
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: '1.2.15'
+      - name: Install candidate dependencies
+        run: npm install --ignore-scripts --no-audit --no-fund
+      - name: Core behavior
+        run: npm run test
+      - name: Native package typecheck and lint
+        if: always()
+        run: npm run typecheck && npm run lint
+      - name: Format check
+        if: always()
+        run: npm run format:check
+      - name: Build
+        if: always()
+        run: npm run build
+      - name: Install exact native CLI
+        if: always()
+        run: |
+          npm install --prefix "$RUNNER_TEMP/opencode-native" --no-audit --no-fund @opencode/cli@2.4.4
+          "$RUNNER_TEMP/opencode-native/node_modules/.bin/opencode" --version
+      - name: Deterministic native integration
+        if: always()
+        env:
+          OPENCODE_BIN: ${{ runner.temp }}/opencode-native/node_modules/.bin/opencode
+        run: npm run test:integration
