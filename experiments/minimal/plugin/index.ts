@@ -107,7 +107,7 @@ export default Plugin.define({
           if (closing || execution.agent === worker) throw new Error('DELEGATION_DISABLED');
           execution.signal.throwIfAborted();
           const parent = await ctx.session.get({ sessionID: execution.sessionID });
-          if (parent.parentID || parent.agent !== execution.agent)
+          if (parent.parentID || (parent.agent !== undefined && parent.agent !== execution.agent))
             throw new Error('PRIMARY_ONLY');
           if (!config.models.includes(request.model)) throw new Error('MODEL_OUTSIDE_POOL');
           const model = Model.Ref.parse(request.model);
@@ -122,6 +122,7 @@ export default Plugin.define({
           )
             throw new Error('MODEL_UNAVAILABLE');
           const agent = (await ctx.agent.get({ agentID: execution.agent })).data;
+          if (agent.mode === 'subagent' || agent.hidden) throw new Error('PRIMARY_ONLY');
           const permissions = projectPermissions(request.tools, [
             ...agent.permissions,
             ...(parent.permissions ?? []),
@@ -138,6 +139,7 @@ export default Plugin.define({
             // The public create API accepts an explicit session ID. Keep it even
             // if the transport fails before returning the created session.
             const childId = 'ses_' + crypto.randomUUID();
+            let dispatched = false;
             let created = false;
             let idle = false;
             let safe = false;
@@ -147,8 +149,9 @@ export default Plugin.define({
             let usage: { tokens: unknown; cost: unknown } | undefined;
             try {
               const child = await abortable(
-                () =>
-                  ctx.session.create(
+                () => {
+                  dispatched = true;
+                  return ctx.session.create(
                     {
                       id: childId,
                       parentID: parent.id,
@@ -158,7 +161,8 @@ export default Plugin.define({
                       title: 'AOrchestra delegation',
                     },
                     { signal },
-                  ),
+                  );
+                },
                 signal,
               );
               if (child.id !== childId || child.parentID !== parent.id)
@@ -217,9 +221,10 @@ export default Plugin.define({
               // Revoke first. Even late prompt admission cannot use worker tools.
               // A create without acknowledgement is never declared safe.
               const errors: string[] = [];
-              try {
-                const cleanup = AbortSignal.timeout(10000);
-                await abortable(
+              if (dispatched) {
+                  try {
+                  const cleanup = AbortSignal.timeout(10000);
+                  await abortable(
                   () =>
                     ctx.session.update(
                       { sessionID: childId, permissions: [{ ...denyAll }] },
@@ -227,11 +232,11 @@ export default Plugin.define({
                     ),
                   cleanup,
                 );
-              } catch (cause) {
-                errors.push('REVOKE: ' + String(cause));
-              }
-              if (!idle) {
-                try {
+                  } catch (cause) {
+                  errors.push('REVOKE: ' + String(cause));
+                }
+                if (!idle) {
+                  try {
                   const cleanup = AbortSignal.timeout(10000);
                   await abortable(
                     () =>
@@ -245,11 +250,12 @@ export default Plugin.define({
                     () => ctx.session.wait({ sessionID: childId }, { signal: cleanup }),
                     cleanup,
                   );
-                } catch (cause) {
+                  } catch (cause) {
                   errors.push('INTERRUPT: ' + String(cause));
                 }
+                }
+                if (!created) errors.push('CREATE_UNCONFIRMED');
               }
-              if (!created) errors.push('CREATE_UNCONFIRMED');
               safe = errors.length === 0;
               if (!safe)
                 error = [error, 'CLEANUP_UNCONFIRMED: ' + errors.join('; ')]

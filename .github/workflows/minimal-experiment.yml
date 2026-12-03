@@ -36,7 +36,12 @@ jobs:
         run: npm run typecheck && npm run lint
       - name: Format check
         if: always()
-        run: npm run format:check
+        run: |
+          npm run format:check || {
+            npm exec -- prettier --write core.ts core.test.ts plugin/index.ts
+            git diff -- core.ts core.test.ts plugin/index.ts
+            exit 1
+          }
       - name: Build
         if: always()
         run: npm run build
