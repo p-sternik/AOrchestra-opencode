@@ -6,6 +6,7 @@ Requires installed OpenCode 2.4.4 and candidate npm dependencies.
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -129,7 +130,7 @@ class NativeSmoke(unittest.TestCase):
             raise RuntimeError("BLOCKED: install OpenCode 2.4.4 or set OPENCODE_BIN")
         cls.binary = str(Path(binary).resolve())
         actual = subprocess.check_output([cls.binary, "--version"], text=True, timeout=15).strip()
-        if actual.lstrip("v") != "2.4.4":
+        if not re.fullmatch(r"(?:opencode\s+)?v?2\.4\.4", actual):
             raise RuntimeError("BLOCKED: expected OpenCode 2.4.4, got " + actual)
 
     def exercise(self, mode):

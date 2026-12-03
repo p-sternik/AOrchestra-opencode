@@ -37,13 +37,13 @@ Replace the example IDs with models listed by your authenticated OpenCode instal
 }
 ```
 
-Direct work is the default. The parent owns verification. Native session success is not semantic success.
+Direct work is the default. The model pool is exposed once in the tool schema, not duplicated in system instructions. The parent owns verification. Native session success is not semantic success.
 
 ## Permissions and limits
 
 The worker starts with deny-all. Its session policy projects the parent's ordered agent and session rules onto permitted actions, preserving resource restrictions; unsupported action wildcards reject delegation. Native permission evaluation still applies. Readonly allows native read only; workspace additionally permits native edit and write (both use the edit permission). Shell, grep, glob, arbitrary MCP, Code Mode and nested delegation are excluded. Search is deferred until per-file read restrictions are verified. No shell is enabled because command side effects and cancellation must first be tested. The parent performs tests and commands.
 
-Two readonly workers may run; workspace work is exclusive within this plugin instance. The tool hooks reject new non-read primary calls during delegation and reject admission while tracked non-read primary calls are active. This does not isolate separate processes, externally modified tools, long-running work that survives tool completion or other OpenCode instances. Treat the runtime and installed plugins as trusted. Do not run workspace work concurrently with external writers. The native session is retained, permissions are revoked on cleanup, and unknown cleanup quarantines further delegation until reload. Native RPC admission is not proven bounded. Parent policy changes during a child are not proven to propagate. Automatic native child-to-parent completion reporting may duplicate the structured tool result; verify this before promotion.
+Two readonly workers may run; workspace work is exclusive within this plugin instance. The tool hooks reject new non-read primary calls during delegation and reject admission while tracked non-read primary calls are active. This does not isolate separate processes, externally modified tools, long-running work that survives tool completion or other OpenCode instances. Treat the runtime and installed plugins as trusted. Do not run workspace work concurrently with external writers. The native session is retained, permissions are revoked on cleanup, and unknown cleanup quarantines further delegation until reload. The caller bounds create, prompt, progress, wait and result retrieval. Native admission may still settle after cancellation; caller-supplied session identity, worker revocation and quarantine protect against assuming cleanup succeeded. A readonly cleanup failure quarantines delegation without freezing direct work. A workspace cleanup failure retains the mutation barrier. Parent policy changes during a child are not proven to propagate. Automatic native child-to-parent completion reporting may duplicate the structured tool result; verify this before promotion.
 
 ## Verification
 

@@ -1,12 +1,33 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
-import { Admission, abortable, parseOptions, parseRequest, projectPermissions, prompt, status } from './core.ts';
+import {
+  Admission,
+  abortable,
+  parseOptions,
+  parseRequest,
+  projectPermissions,
+  prompt,
+  status,
+} from './core.ts';
 
-const valid = { instructions: 'Inspect the module', context: 'src/', model: 'provider/model', tools: 'readonly' };
+const valid = {
+  instructions: 'Inspect the module',
+  context: 'src/',
+  model: 'provider/model',
+  tools: 'readonly',
+};
 
 test('validates input without coercion or ignored fields', () => {
   assert.deepEqual(parseRequest(valid), valid);
-  for (const input of [null, [], { ...valid, tools: 'shell' }, { ...valid, model: 'unknown' }, { ...valid, context: 1 }, { ...valid, extra: true }, { ...valid, instructions: ' ' }])
+  for (const input of [
+    null,
+    [],
+    { ...valid, tools: 'shell' },
+    { ...valid, model: 'unknown' },
+    { ...valid, context: 1 },
+    { ...valid, extra: true },
+    { ...valid, instructions: ' ' },
+  ])
     assert.throws(() => parseRequest(input));
 });
 
@@ -30,7 +51,9 @@ test('preserves ordered parent resource restrictions and excludes other actions'
     { action: 'read', resource: '*.env', effect: 'deny' },
   ]);
   assert.deepEqual(projectPermissions('workspace', parent).at(-1), parent[2]);
-  assert.throws(() => projectPermissions('readonly', [{ action: 'r*', resource: '*', effect: 'deny' }]));
+  assert.throws(() =>
+    projectPermissions('readonly', [{ action: 'r*', resource: '*', effect: 'deny' }]),
+  );
 });
 
 test('permission projection retains explicit denies and missing actions stay closed', () => {
@@ -55,7 +78,9 @@ test('two readers, exclusive writer, quarantine after unknown cleanup', () => {
   const second = admission.acquire('readonly');
   assert.throws(() => admission.acquire('readonly'));
   assert.throws(() => admission.acquire('workspace'));
-  first(true); first(true); second(true);
+  first(true);
+  first(true);
+  second(true);
   assert.equal(admission.active, false);
   const writer = admission.acquire('workspace');
   assert.throws(() => admission.acquire('readonly'));
@@ -73,11 +98,11 @@ test('maps native terminal outcomes without claiming semantic success', () => {
 
 test('abortable settles on cancellation even if transport never resolves', async () => {
   const controller = new AbortController();
-  const task = abortable(new Promise(() => {}), controller.signal);
+  const task = abortable(() => new Promise(() => {}), controller.signal);
   controller.abort(new Error('cancelled'));
   await assert.rejects(task, /cancelled/);
-  await assert.rejects(abortable(Promise.resolve('late'), controller.signal), /cancelled/);
-  assert.equal(await abortable(Promise.resolve('done'), new AbortController().signal), 'done');
+  await assert.rejects(abortable(() => Promise.resolve('late'), controller.signal), /cancelled/);
+  assert.equal(await abortable(() => Promise.resolve('done'), new AbortController().signal), 'done');
 });
 
 test('prompt contains only the supplied task and bounded context', () => {
@@ -86,4 +111,48 @@ test('prompt contains only the supplied task and bounded context', () => {
   assert.ok(text.includes(valid.context));
   assert.ok(!text.includes(valid.model));
   assert.ok(!prompt(parseRequest({ ...valid, context: undefined })).includes('Task context:'));
+});
+
+test('unknown readonly cleanup does not disable direct work but still quarantines delegation', () => {
+  const admission = new Admission();
+  admission.acquire('readonly')(false);
+  assert.equal(admission.active, false);
+  assert.throws(() => admission.acquire('readonly'));
+  assert.throws(() => admission.acquire('workspace'));
+});
+
+test('unknown writer cleanup continues to block conflicting direct operations', () => {
+  const admission = new Admission();
+  admission.acquire('workspace')(false);
+  assert.equal(admission.active, true);
+  assert.throws(() => admission.acquire('readonly'));
+});
+
+test('cancellation before dispatch does not invoke a side-effecting operation', async () => {
+  let invoked = false;
+  const controller = new AbortController();
+  const operation = async () => {
+    invoked = true;
+  };
+  controller.abort(new Error('cancelled'));
+  await assert.rejects(abortable(operation, controller.signal), /cancelled/);
+  assert.equal(invoked, false);
+  const next = new AbortController();
+  const queued = abortable(operation, next.signal);
+  next.abort(new Error('cancelled'));
+  await assert.rejects(queued, /cancelled/);
+  assert.equal(invoked, false);
+});
+
+test('cancellation releases the caller even when an admitted operation never settles', async () => {
+  const controller = new AbortController();
+  let invoked = false;
+  const task = abortable(() => {
+    invoked = true;
+    return new Promise(() => {});
+  }, controller.signal);
+  await Promise.resolve();
+  assert.equal(invoked, true);
+  controller.abort(new Error('cancelled'));
+  await assert.rejects(task, /cancelled/);
 });

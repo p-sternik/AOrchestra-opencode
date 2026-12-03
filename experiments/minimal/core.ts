@@ -19,14 +19,12 @@ export function parseRequest(value: unknown): Request {
   if (context !== undefined && (typeof context !== 'string' || context.length > 24000))
     throw new Error('INVALID_CONTEXT');
   if (tools !== 'readonly' && tools !== 'workspace') throw new Error('INVALID_PROFILE');
-  if (typeof model !== 'string' || !/^[^\s/#]+\/[^\s#]+$/.test(model))
-    throw new Error('INVALID_MODEL');
+  if (typeof model !== 'string' || !/^[^\s/#]+\/[^\s#]+$/.test(model)) throw new Error('INVALID_MODEL');
   return { instructions, context, tools, model };
 }
 
 export function parseOptions(value: unknown) {
-  if (!value || typeof value !== 'object' || Array.isArray(value))
-    throw new Error('INVALID_OPTIONS');
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('INVALID_OPTIONS');
   const options = Object.fromEntries(Object.entries(value));
   if (Object.keys(options).some((key) => !['experimental', 'models', 'timeoutMs'].includes(key)))
     throw new Error('UNKNOWN_OPTION');
@@ -34,13 +32,17 @@ export function parseOptions(value: unknown) {
   const models: unknown = options.models;
   if (!Array.isArray(models) || !models.length || models.length > 10)
     throw new Error('INVALID_MODEL_POOL');
-  const pool = models.map((model: unknown) =>
-    parseRequest({ instructions: 'validate', tools: 'readonly', model }).model,
+  const pool = models.map(
+    (model: unknown) => parseRequest({ instructions: 'validate', tools: 'readonly', model }).model,
   );
   if (new Set(pool).size !== pool.length) throw new Error('DUPLICATE_MODEL');
   const timeoutMs: unknown = options.timeoutMs ?? 300000;
-  if (typeof timeoutMs !== 'number' || !Number.isSafeInteger(timeoutMs) ||
-      timeoutMs < 1000 || timeoutMs > 900000)
+  if (
+    typeof timeoutMs !== 'number' ||
+    !Number.isSafeInteger(timeoutMs) ||
+    timeoutMs < 1000 ||
+    timeoutMs > 900000
+  )
     throw new Error('INVALID_TIMEOUT');
   return { models: pool, timeoutMs };
 }
@@ -67,7 +69,9 @@ export function prompt(request: Request) {
     'Execute only this delegated task. Report findings, changed files, checks and blockers concisely. Do not claim unrun checks passed.',
     'Objective and constraints:\n' + request.instructions,
     request.context ? 'Task context:\n' + request.context : '',
-  ].filter(Boolean).join('\n\n');
+  ]
+    .filter(Boolean)
+    .join('\n\n');
 }
 
 export function status(outcome: unknown, aborted: boolean, timedOut: boolean) {
@@ -79,11 +83,15 @@ export function status(outcome: unknown, aborted: boolean, timedOut: boolean) {
 export class Admission {
   private readers = 0;
   private writer = false;
-  private poisoned = false;
+  private poisoned?: Profile;
 
   acquire(profile: Profile) {
-    if (this.poisoned || this.writer || (profile === 'workspace' && this.readers > 0) ||
-        (profile === 'readonly' && this.readers >= 2))
+    if (
+      this.poisoned ||
+      this.writer ||
+      (profile === 'workspace' && this.readers > 0) ||
+      (profile === 'readonly' && this.readers >= 2)
+    )
       throw new Error('DELEGATION_BUSY_OR_UNSAFE');
     if (profile === 'workspace') this.writer = true;
     else this.readers++;
@@ -91,20 +99,31 @@ export class Admission {
     return (safe: boolean) => {
       if (released) return;
       released = true;
-      if (!safe) this.poisoned = true;
+      if (!safe) this.poisoned = profile;
       if (profile === 'workspace') this.writer = false;
       else this.readers--;
     };
   }
 
-  get active() { return this.writer || this.readers > 0 || this.poisoned; }
+  get active() {
+    // Unknown readonly cleanup blocks new delegations, not direct mutations.
+    // Unknown writer cleanup must continue to exclude conflicting mutations.
+    return this.writer || this.readers > 0 || this.poisoned === 'workspace';
+  }
 }
 
-export function abortable<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
+// Take a thunk so an already-aborted call cannot start a side effect.
+export async function abortable<T>(operation: () => Promise<T>, signal: AbortSignal): Promise<T> {
+  signal.throwIfAborted();
   return new Promise<T>((resolve, reject) => {
     const abort = () => reject(signal.reason);
-    if (signal.aborted) abort();
-    else signal.addEventListener('abort', abort, { once: true });
-    operation.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+    signal.addEventListener('abort', abort, { once: true });
+    Promise.resolve()
+      .then(() => {
+        signal.throwIfAborted();
+        return operation();
+      })
+      .then(resolve, reject)
+      .finally(() => signal.removeEventListener('abort', abort));
   });
 }
