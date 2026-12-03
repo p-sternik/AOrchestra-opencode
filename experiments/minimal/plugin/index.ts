@@ -14,7 +14,13 @@ import {
 
 const worker = 'aorchestra-minimal-worker';
 const toolName = 'delegate';
-type Run = { profile: Profile; signal: AbortSignal; controller: AbortController; owned: boolean; done: Promise<unknown> };
+type Run = {
+  profile: Profile;
+  signal: AbortSignal;
+  controller: AbortController;
+  owned: boolean;
+  done: Promise<unknown>;
+};
 
 export default Plugin.define({
   id: 'aorchestra-minimal-experiment',
@@ -41,7 +47,8 @@ export default Plugin.define({
     await ctx.session.hook('context', async (event) => {
       if (event.agent === worker || active.has(event.sessionID)) {
         const run = active.get(event.sessionID);
-        if (event.agent !== worker || !run?.owned || run.signal.aborted) throw new Error('WORKER_INACTIVE');
+        if (event.agent !== worker || !run?.owned || run.signal.aborted)
+          throw new Error('WORKER_INACTIVE');
         const allowed = new Set<string>(profiles[run.profile]);
         for (const name of Object.keys(event.tools))
           if (!allowed.has(name)) delete event.tools[name];
@@ -81,7 +88,13 @@ export default Plugin.define({
       if (event.agent !== worker && !active.has(event.sessionID)) return;
       const run = active.get(event.sessionID);
       const allowed = run?.profile === 'workspace' ? ['read', 'edit'] : ['read'];
-      if (event.agent !== worker || !run?.owned || run.signal.aborted || !allowed.includes(event.action)) event.effect = 'deny';
+      if (
+        event.agent !== worker ||
+        !run?.owned ||
+        run.signal.aborted ||
+        !allowed.includes(event.action)
+      )
+        event.effect = 'deny';
       // Never promote ask or deny.
     });
 
@@ -110,7 +123,9 @@ export default Plugin.define({
           const deadline = AbortSignal.timeout(config.timeoutMs);
           const signal = AbortSignal.any([execution.signal, controller.signal, deadline]);
           const call = <T>(operation: () => Promise<T>) => abortable(operation, signal);
-          const parent = await call(() => ctx.session.get({ sessionID: execution.sessionID }, { signal }));
+          const parent = await call(() =>
+            ctx.session.get({ sessionID: execution.sessionID }, { signal }),
+          );
           if (parent.parentID || (parent.agent !== undefined && parent.agent !== execution.agent))
             throw new Error('PRIMARY_ONLY');
           const model = Model.Ref.parse(request.model);
@@ -125,7 +140,8 @@ export default Plugin.define({
             )
           )
             throw new Error('MODEL_UNAVAILABLE');
-          const agent = (await call(() => ctx.agent.get({ agentID: execution.agent }, { signal }))).data;
+          const agent = (await call(() => ctx.agent.get({ agentID: execution.agent }, { signal })))
+            .data;
           if (agent.mode === 'subagent' || agent.hidden) throw new Error('PRIMARY_ONLY');
           const permissions = projectPermissions(request.tools, [
             ...agent.permissions,
@@ -158,7 +174,14 @@ export default Plugin.define({
               const child = await call(() => {
                 dispatched = true;
                 return ctx.session.create(
-                  { id: childId, parentID: parent.id, agent: worker, model, permissions, title: 'AOrchestra delegation' },
+                  {
+                    id: childId,
+                    parentID: parent.id,
+                    agent: worker,
+                    model,
+                    permissions,
+                    title: 'AOrchestra delegation',
+                  },
                   { signal },
                 );
               });
@@ -166,20 +189,33 @@ export default Plugin.define({
               entry.owned = true;
               if (child.model?.id !== model.id || child.model.providerID !== model.providerID)
                 throw new Error('SESSION_MODEL_MISMATCH');
-              await call(() => execution.progress({ title: 'AOrchestra delegation', childSessionID: childId }));
-              await call(() => ctx.session.prompt({ sessionID: childId, text: prompt(request), delivery: 'steer' }, { signal }));
+              await call(() =>
+                execution.progress({ title: 'AOrchestra delegation', childSessionID: childId }),
+              );
+              await call(() =>
+                ctx.session.prompt(
+                  { sessionID: childId, text: prompt(request), delivery: 'steer' },
+                  { signal },
+                ),
+              );
               await call(() => ctx.session.wait({ sessionID: childId }, { signal }));
-              const completed = await call(() => ctx.session.get({ sessionID: childId }, { signal }));
+              const completed = await call(() =>
+                ctx.session.get({ sessionID: childId }, { signal }),
+              );
               if (!owns(completed)) throw new Error('SESSION_OWNERSHIP_MISMATCH');
               const outcome = completed.outcome;
               idle = outcome === 'succeeded' || outcome === 'failed' || outcome === 'interrupted';
               usage = { tokens: completed.tokens, cost: completed.cost };
-              const messages = await call(() => ctx.session.context({ sessionID: childId }, { signal }));
+              const messages = await call(() =>
+                ctx.session.context({ sessionID: childId }, { signal }),
+              );
               signal.throwIfAborted();
               const last = messages.filter((message) => message.type === 'assistant').at(-1);
               output =
                 last?.type === 'assistant'
-                  ? last.content.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n')
+                  ? last.content
+                      .flatMap((part) => (part.type === 'text' ? [part.text] : []))
+                      .join('\n')
                   : '';
               terminal = status(outcome, false, false);
               if (outcome !== 'succeeded') error = 'NATIVE_OUTCOME: ' + String(outcome);
@@ -189,7 +225,11 @@ export default Plugin.define({
               }
             } catch (cause) {
               error = cause instanceof Error ? cause.message : String(cause);
-              terminal = status(undefined, signal.aborted, deadline.aborted && signal.reason === deadline.reason);
+              terminal = status(
+                undefined,
+                signal.aborted,
+                deadline.aborted && signal.reason === deadline.reason,
+              );
             } finally {
               controller.abort();
               const errors: string[] = [];
@@ -199,7 +239,9 @@ export default Plugin.define({
               };
               if (dispatched && !entry.owned) {
                 try {
-                  entry.owned = owns(await cleanup((signal) => ctx.session.get({ sessionID: childId }, { signal })));
+                  entry.owned = owns(
+                    await cleanup((signal) => ctx.session.get({ sessionID: childId }, { signal })),
+                  );
                 } catch {
                   // The create may have reached the server. Never assume the ID is ours.
                 }
@@ -207,13 +249,20 @@ export default Plugin.define({
               }
               if (entry.owned) {
                 try {
-                  await cleanup((signal) => ctx.session.update({ sessionID: childId, permissions: [{ ...denyAll }] }, { signal }));
+                  await cleanup((signal) =>
+                    ctx.session.update(
+                      { sessionID: childId, permissions: [{ ...denyAll }] },
+                      { signal },
+                    ),
+                  );
                 } catch (cause) {
                   errors.push('REVOKE: ' + String(cause));
                 }
                 if (!idle) {
                   try {
-                    await cleanup((signal) => ctx.session.interrupt({ sessionID: childId, resume: false }, { signal }));
+                    await cleanup((signal) =>
+                      ctx.session.interrupt({ sessionID: childId, resume: false }, { signal }),
+                    );
                     await cleanup((signal) => ctx.session.wait({ sessionID: childId }, { signal }));
                   } catch (cause) {
                     errors.push('INTERRUPT: ' + String(cause));
@@ -221,7 +270,9 @@ export default Plugin.define({
                 }
               }
               if (errors.length)
-                error = [error, 'CLEANUP_UNCONFIRMED: ' + errors.join('; ')].filter(Boolean).join('\n');
+                error = [error, 'CLEANUP_UNCONFIRMED: ' + errors.join('; ')]
+                  .filter(Boolean)
+                  .join('\n');
               active.delete(childId);
               release(errors.length === 0);
               if (errors.length) terminal = 'failed';

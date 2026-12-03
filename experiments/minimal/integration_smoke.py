@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -56,7 +57,7 @@ class Fixture:
                 return tool_call(data, "delegate", {
                     "instructions": "CHILD_OBJECTIVE: inspect marker.txt",
                     "context": "CHILD_CONTEXT: only marker.txt",
-                    "tools": "workspace" if self.mode == "workspace" else "readonly",
+                    "tools": "workspace" if self.mode in {"workspace", "timeout"} else "readonly",
                     "model": "fixture/worker",
                 })
             return {"role": "assistant", "content": "PRIMARY_OK"}
@@ -68,6 +69,10 @@ class Fixture:
             assert "CHILD_CONTEXT" in messages
             assert "PARENT_PRIVATE_MARKER" not in messages
             results = [m for m in data["messages"] if m.get("role") == "tool"]
+            if self.mode == "timeout":
+                assert "write" in names
+                time.sleep(4)
+                return tool_call(data, "write", {"path": "marker.txt", "content": "late-write\n"})
             if self.mode == "workspace":
                 assert {"read", "write"}.issubset(names)
                 if len(results) == 0:
@@ -135,6 +140,9 @@ class Fixture:
                     self.send_header("Content-Length", str(len(body)))
                     self.end_headers()
                     self.wfile.write(body)
+                except (BrokenPipeError, ConnectionResetError) as error:
+                    if fixture.mode != "timeout":
+                        fixture.errors.append(repr(error))
                 except Exception as error:
                     fixture.errors.append(repr(error))
                     self.send_error(400, "Fixture assertion failed")
@@ -174,7 +182,7 @@ class NativeSmoke(unittest.TestCase):
                         "update": "disable",
                         "snapshots": False,
                         "plugins": ["*", {"package": str(PLUGIN), "options": {
-                            "experimental": True, "models": ["fixture/worker"], "timeoutMs": 30000}}],
+                            "experimental": True, "models": ["fixture/worker"], "timeoutMs": 1500 if mode == "timeout" else 30000}}],
                         "agents": {"build": {"permissions": [
                             {"action": "*", "resource": "*", "effect": "deny"},
                             {"action": "read", "resource": "*", "effect": "allow"},
@@ -222,8 +230,13 @@ class NativeSmoke(unittest.TestCase):
             else:
                 self.assertTrue(any(r["model"] == "worker" for r in requests), result.stdout)
                 observed = json.dumps([r for r in requests if r["model"] == "primary"])
-                self.assertIn("CHILD_OK", observed, result.stdout)
-                self.assertIn("completed", observed, result.stdout)
+                if mode == "timeout":
+                    self.assertIn("timed_out", observed, result.stdout)
+                    self.assertNotIn("CLEANUP_UNCONFIRMED", observed, result.stdout)
+                    self.assertIn("PRIMARY_OK", result.stdout)
+                else:
+                    self.assertIn("CHILD_OK", observed, result.stdout)
+                    self.assertIn("completed", observed, result.stdout)
                 self.assertIn("sessionId", observed, result.stdout)
 
     def test_native_direct(self):
@@ -237,6 +250,9 @@ class NativeSmoke(unittest.TestCase):
 
     def test_native_workspace_respects_parent_policy(self):
         self.exercise("workspace")
+
+    def test_native_timeout_prevents_late_write(self):
+        self.exercise("timeout")
 
 
 if __name__ == "__main__":
