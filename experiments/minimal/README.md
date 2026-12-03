@@ -1,12 +1,12 @@
 # Minimal AOrchestra experiment for OpenCode 2.4.4
 
-**Not production-ready.** This is an isolated candidate, not a replacement for the existing plugin. The native integration gate is unexecuted. Do not install on a real repository before validating the probes in a disposable workspace.
+**Experimental, not production-ready.** This candidate is the focus of PR #32. Five deterministic native integration scenarios passed against OpenCode 2.4.4. See [validation evidence and remaining gates](VALIDATION.md) before installing on a real repository.
 
 The candidate uses one optional tool, one generic hidden worker, explicit I/C/T/M, native sessions, the provider catalog, and native permissions. It deliberately omits task ledgers, mandatory verification workflows, routing tiers, automatic retries, update checks, telemetry services and extra model calls.
 
 ## Setup
 
-In this directory run `npm install` using Node 22 and Bun (as in the main repository). Use OpenCode **2.4.4**, not the existing 2.0.26 dependency. In a disposable project's OpenCode configuration, add a plugin entry with the absolute path to this directory's `plugin` folder:
+In this directory run `npm install` using Node 22 and Bun (as in the main repository). Use OpenCode **2.4.4**. In a disposable project's OpenCode configuration, add a plugin entry with the absolute path to this directory's `plugin` folder:
 
 ```json
 {
@@ -43,11 +43,11 @@ Direct work is the default. The model pool is exposed once in the tool schema, n
 
 The worker starts with deny-all. Its session policy projects the parent's ordered agent and session rules onto permitted actions, preserving resource restrictions; unsupported action wildcards reject delegation. Native permission evaluation still applies. Readonly allows native read only; workspace additionally permits native edit and write (both use the edit permission). Shell, grep, glob, arbitrary MCP, Code Mode and nested delegation are excluded. Search is deferred until per-file read restrictions are verified. No shell is enabled because command side effects and cancellation must first be tested. The parent performs tests and commands.
 
-Two readonly workers may run; workspace work is exclusive within this plugin instance. The tool hooks reject new non-read primary calls during delegation and reject admission while tracked non-read primary calls are active. This does not isolate separate processes, externally modified tools, long-running work that survives tool completion or other OpenCode instances. Treat the runtime and installed plugins as trusted. Do not run workspace work concurrently with external writers. The native session is retained, permissions are revoked on cleanup, and unknown cleanup quarantines further delegation until reload. The caller bounds create, prompt, progress, wait and result retrieval. Native admission may still settle after cancellation; caller-supplied session identity, worker revocation and quarantine protect against assuming cleanup succeeded. A readonly cleanup failure quarantines delegation without freezing direct work. A workspace cleanup failure retains the mutation barrier. Parent policy changes during a child are not proven to propagate. Automatic native child-to-parent completion reporting may duplicate the structured tool result; verify this before promotion.
+Two readonly workers may run; workspace work is exclusive within this plugin instance. The tool hooks reject new non-read primary calls during delegation and reject admission while tracked non-read primary calls are active. This does not isolate separate processes, externally modified tools, long-running work that survives tool completion or other OpenCode instances. Treat the runtime and installed plugins as trusted. Do not run workspace work concurrently with external writers. The native session is retained, permissions are revoked on cleanup, and unknown cleanup quarantines further delegation until reload. The caller bounds preflight, create, prompt, progress, wait and result retrieval. Native admission may still settle after cancellation; caller-supplied session identity, worker revocation and quarantine protect against assuming cleanup succeeded. A readonly cleanup failure quarantines delegation without freezing direct work. A workspace cleanup failure retains the mutation barrier. Parent policy changes during a child are not proven to propagate. Automatic native child-to-parent completion reporting may duplicate the structured tool result; verify this before promotion.
 
 ## Verification
 
-`npm run test`, `npm run typecheck`, `npm run format:check`, `npm run build`. Run the initial deterministic native smoke with `npm run test:integration` after installing the pinned CLI. The opt-in Copilot smoke procedure and remaining native probes are in [VALIDATION.md](VALIDATION.md). Benchmark protocol: [benchmark/README.md](benchmark/README.md). No model-based experiment has run.
+`npm run test`, `npm run typecheck`, `npm run format:check`, `npm run build`. Run the initial deterministic native smoke with `npm run test:integration` after installing the pinned CLI. Verified results and the remaining native and Copilot probes are in [VALIDATION.md](VALIDATION.md). Benchmark protocol: [benchmark/README.md](benchmark/README.md). No model-based experiment has run.
 
 ## Evidence
 
