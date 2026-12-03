@@ -136,6 +136,20 @@ export function selectTools(
   return { ids, actions, mode: remote || actions.has('edit') ? 'workspace' : 'readonly', remote };
 }
 
+// OpenCode 2.4.4 core/src/tool/model-policy.ts chooses the editing leaf by model family.
+// Mirror only this pinned compatibility predicate; the runtime still owns tool visibility.
+export function mutationTools(model: { id: string; modelID: string }): readonly string[] {
+  const id = model.id.toLowerCase();
+  const modelID = model.modelID.toLowerCase();
+  const patch =
+    (id.includes('gpt-') || modelID.includes('gpt-')) &&
+    !id.includes('oss') &&
+    !modelID.includes('oss') &&
+    !id.includes('gpt-4') &&
+    !modelID.includes('gpt-4');
+  return patch ? ['patch'] : ['edit', 'write'];
+}
+
 export function prompt(request: Request) {
   return [
     'Execute only this delegated task. Report findings, changed files, checks and blockers concisely. Do not claim unrun checks passed.',

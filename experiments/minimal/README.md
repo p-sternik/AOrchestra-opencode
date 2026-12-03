@@ -24,7 +24,7 @@ In this directory run `npm install` using Node 22 and Bun (as in the main reposi
 
 Replace the example IDs with models listed by your authenticated OpenCode installation. Configure GitHub Copilot using native OpenCode login, then select actual authorized `github-copilot/...` IDs. No credentials are read or copied by the plugin. Do not load the legacy harness simultaneously. Use the normal native primary agent. The existing repo configuration is intentionally unchanged.
 
-`experimental: true` explicitly acknowledges the unverified runtime. `models` is a unique pool of one to ten provider/model IDs. `timeoutMs` defaults to 300000 and accepts 1000–900000. Model references can include an explicit native `#variant`, validated against the catalog. No pricing or model rankings are embedded.
+`experimental: true` explicitly acknowledges the unverified runtime. `models` is a unique pool of one to ten provider/model IDs. `timeoutMs` defaults to 300000 and accepts 1000–900000. Model references can include an explicit native `#variant`, validated against the catalog. For multiple choices the delegate description includes native context/output limits and compatible editing tools. OpenCode 2.4.4 exposes `patch` for GPT-5+ and `edit`/`write` for other models; incompatible combinations are rejected before creating a child. No pricing or model rankings are embedded.
 
 ## Delegate
 

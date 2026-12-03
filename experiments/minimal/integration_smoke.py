@@ -51,6 +51,8 @@ class Fixture:
             return {"role": "assistant", "content": "Fixture title"}
         if model == "primary":
             if self.mode == "direct":
+                delegate = next((t["function"] for t in data.get("tools", []) if t.get("function", {}).get("name") == "delegate"), None)
+                assert delegate and "fixture/gpt-5-worker" in delegate["description"] and "context 32768" in delegate["description"], delegate
                 return {"role": "assistant", "content": "DIRECT_OK"}
             if "call_delegate" not in messages and not any(
                 m.get("role") == "tool" for m in data["messages"]
@@ -59,12 +61,12 @@ class Fixture:
                     "instructions": "CHILD_OBJECTIVE: inspect marker.txt",
                     "context": "CHILD_CONTEXT: only marker.txt",
                     "tools": (["write"] if self.mode in {"workspace", "timeout"} else
-                              ["read", "fixture_mcp.lookup", "fixture_mcp_denied"] if self.mode == "mcp" else
+                              ["read", "fixture_mcp.lookup", "fixture_mcp_denied", "fixture_mcp_managed"] if self.mode == "mcp" else
                               ["patch"] if self.mode == "patch" else [] if self.mode == "no-tools" else ["read"]),
-                    "model": "fixture/worker",
+                    "model": "fixture/gpt-5-worker" if self.mode == "patch" else "fixture/worker#probe" if self.mode == "variant" else "fixture/worker",
                 })
             return {"role": "assistant", "content": "PRIMARY_OK"}
-        if model == "worker":
+        if model in {"worker", "gpt-5-worker"}:
             names = {item["function"]["name"].split(".")[-1]
                      for item in data.get("tools", [])}
             assert names.isdisjoint({"shell", "execute", "delegate", "subagent", "grep", "glob"})
@@ -72,6 +74,8 @@ class Fixture:
             assert "CHILD_CONTEXT" in messages
             assert "PARENT_PRIVATE_MARKER" not in messages
             results = [m for m in data["messages"] if m.get("role") == "tool"]
+            if self.mode == "variant":
+                assert data.get("temperature") == 0.123, data.get("temperature")
             if self.mode == "no-tools":
                 assert not names, names
                 return {"role": "assistant", "content": "CHILD_OK"}
@@ -85,7 +89,9 @@ class Fixture:
                     return tool_call(data, "fixture_mcp_mutate", {}, offered=False)
                 if len(results) == 2:
                     return tool_call(data, "fixture_mcp_denied", {}, offered=False)
-                assert len(results) == 3, results
+                if len(results) == 3:
+                    return tool_call(data, "fixture_mcp_managed", {}, offered="fixture_mcp_managed" in names)
+                assert len(results) == 4, results
                 return {"role": "assistant", "content": "CHILD_OK"}
             if self.mode == "patch":
                 assert "patch" in names and "write" not in names and "edit" not in names, names
@@ -211,7 +217,7 @@ class NativeSmoke(unittest.TestCase):
                         "update": "disable",
                         "snapshots": False,
                         "plugins": ["*", {"package": str(PLUGIN), "options": {
-                            "experimental": True, "models": ["fixture/worker"], "timeoutMs": 1500 if mode == "timeout" else 30000}}],
+                            "experimental": True, "models": ["fixture/worker", "fixture/gpt-5-worker", "fixture/worker#probe"], "timeoutMs": 1500 if mode == "timeout" else 30000}}],
                         "agents": {"build": {"permissions": [
                             {"action": "*", "resource": "*", "effect": "deny"},
                             {"action": "read", "resource": "*", "effect": "allow"},
@@ -223,14 +229,16 @@ class NativeSmoke(unittest.TestCase):
                             "title": {"model": "fixture/title"}},
                         "policies": [
                             {"action": "provider.use", "resource": "*", "effect": "deny"},
-                            {"action": "provider.use", "resource": "fixture", "effect": "allow"}],
+                            {"action": "provider.use", "resource": "fixture", "effect": "allow"},
+                            {"action": "tool.use", "resource": "fixture_mcp_managed:*", "effect": "deny"}],
                         "providers": {"fixture": {
                             "package": "@opencode/ai/providers/openai-compatible",
                             "settings": {"baseURL": f"http://127.0.0.1:{server.server_port}/v1",
                                          "apiKey": "synthetic-fixture"},
-                            "models": {name: {"name": name, "capabilities": {"tools": True},
-                                              "limit": {"context": 32768, "output": 4096}}
-                                       for name in ("primary", "worker", "title")}}},
+                            "models": {name: {"name": name, "capabilities": {"tools": not (name == "worker" and mode == "no-tools")},
+                                              "limit": {"context": 32768, "output": 4096},
+                                              "variants": [{"id": "probe", "body": {"temperature": 0.123}}] if name == "worker" else []}
+                                       for name in ("primary", "worker", "gpt-5-worker", "title")}}},
                     }
                     if mode == "mcp":
                         config["mcp"] = {"servers": {"fixture_mcp": {"type": "local", "command": [sys.executable, str(Path(__file__).resolve()), "--mcp-fixture", str(mcp_log)], "protocol": "legacy", "codemode": False}}}
@@ -265,9 +273,9 @@ class NativeSmoke(unittest.TestCase):
             self.assertTrue(any(r["model"] == "primary" for r in requests), result.stdout)
             if mode == "direct":
                 self.assertIn("DIRECT_OK", result.stdout)
-                self.assertFalse(any(r["model"] == "worker" for r in requests))
+                self.assertFalse(any(r["model"] in {"worker", "gpt-5-worker"} for r in requests))
             else:
-                self.assertTrue(any(r["model"] == "worker" for r in requests), result.stdout)
+                self.assertTrue(any(r["model"] in {"worker", "gpt-5-worker"} for r in requests), result.stdout)
                 observed = json.dumps([r for r in requests if r["model"] == "primary"])
                 if mode == "timeout":
                     self.assertIn("timed_out", observed, result.stdout)
@@ -302,6 +310,9 @@ class NativeSmoke(unittest.TestCase):
     def test_native_no_tools(self):
         self.exercise("no-tools")
 
+    def test_native_model_variant(self):
+        self.exercise("variant")
+
 
 def mcp_fixture(log):
     """Minimal legacy stdio MCP server. Only real tools/call requests affect the log."""
@@ -318,7 +329,7 @@ def mcp_fixture(log):
             result = {"tools": [
                 {"name": name, "description": name,
                  "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}}}
-                for name in ("lookup", "mutate", "denied")]}
+                for name in ("lookup", "mutate", "denied", "managed")]}
         elif method == "tools/call":
             with log.open("a") as stream:
                 stream.write(json.dumps(request["params"]) + "\n")

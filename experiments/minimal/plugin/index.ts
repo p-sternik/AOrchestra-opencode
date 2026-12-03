@@ -3,6 +3,7 @@ import {
   Admission,
   abortable,
   denyAll,
+  mutationTools,
   parseOptions,
   parseRequest,
   selectTools,
@@ -33,6 +34,19 @@ export default Plugin.define({
     const active = new Map<string, Run>();
     const externalCalls = new Set<string>();
     let closing = false;
+    let modelHints = '';
+
+    // Observe the native catalog's rebuild; do not make a new model or routing call.
+    if (config.models.length > 1) {
+      await ctx.model.transform((editor) => {
+        modelHints = config.models.flatMap((id) => {
+          const ref = Model.Ref.parse(id);
+          const model = editor.get(ref.providerID, ref.id);
+          if (!model) return [];
+          return [id + ': context ' + model.limit.context + ', output ' + model.limit.output + ', tools ' + (model.capabilities.tools ? mutationTools(model).join('/') + '/read/MCP' : 'none')];
+        }).join('; ');
+      });
+    }
 
     // V2 AgentEditor.update is an upsert (core/src/agent.ts).
     await ctx.agent.transform((editor) => {
@@ -57,6 +71,7 @@ export default Plugin.define({
       if (!event.tools[toolName]) return;
       const parent = await ctx.session.get({ sessionID: event.sessionID });
       if (parent.parentID || closing) delete event.tools[toolName];
+      else if (modelHints) event.tools[toolName].description += '\nModel catalog hints (availability checked at execution): ' + modelHints;
     });
 
     await ctx.tool.hook('execute.before', async (event) => {
@@ -131,18 +146,18 @@ export default Plugin.define({
             throw new Error('PRIMARY_ONLY');
           const model = Model.Ref.parse(request.model);
           const catalog = (await call(() => ctx.model.list({}, { signal }))).data;
-          if (
-            !catalog.some(
-              (item) =>
-                item.providerID === model.providerID &&
-                item.id === model.id &&
-                (item.type === undefined || item.type === 'chat') &&
-                (request.tools.length === 0 || item.capabilities.tools) &&
-                (model.variant === undefined ||
-                  item.variants.some((variant) => variant.id === model.variant)),
-            )
-          )
-            throw new Error('MODEL_UNAVAILABLE');
+          const selectedModel = catalog.find(
+            (item) =>
+              item.providerID === model.providerID &&
+              item.id === model.id &&
+              (item.type === undefined || item.type === 'chat') &&
+              (request.tools.length === 0 || item.capabilities.tools) &&
+              (model.variant === undefined ||
+                item.variants.some((variant) => variant.id === model.variant)),
+          );
+          if (!selectedModel) throw new Error('MODEL_UNAVAILABLE');
+          if (request.tools.some((name) => ['edit', 'write', 'patch'].includes(name) && !mutationTools(selectedModel).includes(name)))
+            throw new Error('MODEL_TOOL_INCOMPATIBLE: ' + mutationTools(selectedModel).join(', '));
           const agent = (await call(() => ctx.agent.get({ agentID: execution.agent }, { signal })))
             .data;
           if (agent.mode === 'subagent' || agent.hidden) throw new Error('PRIMARY_ONLY');

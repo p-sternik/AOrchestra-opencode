@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import {
   Admission,
   abortable,
+  mutationTools,
   parseOptions,
   parseRequest,
   projectPermissions,
@@ -223,4 +224,12 @@ test('accept configured reasoning variants and reject invalid tool selections', 
   for (const tools of ['readonly', ['read', 'read'], ['*'], ['a.b.c'], [1]]) {
     assert.throws(() => parseRequest({ ...valid, tools }));
   }
+});
+
+test('native model-specific mutation leaves remain compatible', () => {
+  assert.deepEqual(mutationTools({ id: 'gpt-5', modelID: 'gpt-5' }), ['patch']);
+  assert.deepEqual(mutationTools({ id: 'alias', modelID: 'gpt-5.4' }), ['patch']);
+  assert.deepEqual(mutationTools({ id: 'gpt-4.1', modelID: 'gpt-4.1' }), ['edit', 'write']);
+  assert.deepEqual(mutationTools({ id: 'gpt-oss', modelID: 'gpt-oss' }), ['edit', 'write']);
+  assert.deepEqual(mutationTools({ id: 'claude-sonnet', modelID: 'claude-sonnet' }), ['edit', 'write']);
 });
