@@ -40,3 +40,9 @@ The successful path removes two cleanup RPCs and one extra injected system part 
 Run `npm run test`, `npm run typecheck`, `npm run lint`, `npm run format:check`, `npm run build` and `npm run test:integration` in this directory with the pinned CLI installed.
 
 The candidate remains experimental. Do not publish or merge as production-ready on the basis of these tests alone.
+
+## Dynamic tools iteration
+
+Candidate changes: replace the public fixed profile with an exact native tool list, including empty selection. Project the parent's ordered wildcard rules onto selected actions, preserving resource patterns and native permission evaluation. Admit MCP only through the registered namespace of a connected native server. Treat all MCP calls as potentially mutating, and retain uncertainty on failed remote execution. Support native model variants and tool-less models. Direct tool execution is the initial MCP path: deny worker execute so OpenCode exposes eligible MCP leaves directly. No new dependency or configuration field.
+
+New native probes: no-tool worker, one selected native write leaf (not edit even though both share a permission), patch permission scope, selected MCP lookup, attempted unselected MCP mutation, selected but denied MCP tool. The MCP fixture records actual server invocations. These are proposed checks until the exact commit CI is observed. Shell/search and Code Mode remain restricted because native permission actions and background/agent extension semantics require separate safety evidence.

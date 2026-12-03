@@ -6,6 +6,7 @@ import {
   parseOptions,
   parseRequest,
   projectPermissions,
+  selectTools,
   prompt,
   status,
 } from './core.ts';
@@ -14,7 +15,7 @@ const valid = {
   instructions: 'Inspect the module',
   context: 'src/',
   model: 'provider/model',
-  tools: 'readonly',
+  tools: ['read'],
 };
 
 test('validates input without coercion or ignored fields', () => {
@@ -44,16 +45,14 @@ test('preserves ordered parent resource restrictions and excludes other actions'
     { action: 'read', resource: '*.env', effect: 'deny' },
     { action: 'edit', resource: 'src/*', effect: 'ask' },
   ] as const;
-  assert.deepEqual(projectPermissions('readonly', parent), [
+  assert.deepEqual(projectPermissions(new Set(['read']), parent), [
     { action: '*', resource: '*', effect: 'deny' },
     { action: 'read', resource: '*', effect: 'ask' },
     { action: 'read', resource: '*', effect: 'allow' },
     { action: 'read', resource: '*.env', effect: 'deny' },
   ]);
-  assert.deepEqual(projectPermissions('workspace', parent).at(-1), parent[2]);
-  assert.throws(() =>
-    projectPermissions('readonly', [{ action: 'r*', resource: '*', effect: 'deny' }]),
-  );
+  assert.deepEqual(projectPermissions(new Set(['read', 'edit']), parent).at(-1), parent[2]);
+  assert.equal(projectPermissions(new Set(['read']), [{ action: 'r*', resource: '*', effect: 'deny' }]).at(-1)?.effect, 'deny');
 });
 
 test('permission projection retains explicit denies and missing actions stay closed', () => {
@@ -64,10 +63,10 @@ test('permission projection retains explicit denies and missing actions stay clo
     { action: 'edit', resource: 'src/*', effect: 'allow' },
     { action: 'edit', resource: 'src/private/*', effect: 'deny' },
   ] as const;
-  const readonly = projectPermissions('readonly', parent);
+  const readonly = projectPermissions(new Set(['read']), parent);
   assert.deepEqual(readonly.at(-1), parent[2]);
   assert.ok(readonly.every((rule) => rule.action === '*' || rule.action === 'read'));
-  const workspace = projectPermissions('workspace', parent);
+  const workspace = projectPermissions(new Set(['read', 'edit']), parent);
   assert.deepEqual(workspace.at(-1), parent[4]);
   assert.ok(workspace.every((rule) => ['*', 'read', 'edit'].includes(rule.action)));
 });
@@ -161,4 +160,57 @@ test('cancellation releases the caller even when an admitted operation never set
   assert.equal(invoked, true);
   controller.abort(new Error('cancelled'));
   await assert.rejects(task, /cancelled/);
+});
+
+test('select exact native and MCP tools; aliases cannot duplicate authority', () => {
+  const registry = [
+    { id: 'read', name: 'read' },
+    { id: 'write', name: 'write', options: { permission: 'edit' } },
+    { id: 'edit', name: 'edit', options: { permission: 'edit' } },
+    { id: 'fixture_lookup', name: 'lookup', options: { namespace: 'fixture' } },
+    { id: 'fixture_mutate', name: 'mutate', options: { namespace: 'fixture' } },
+    { id: 'other_lookup', name: 'lookup', options: { namespace: 'other' } },
+    { id: 'shell', name: 'shell' },
+  ];
+  const read = selectTools(['read'], registry, ['fixture']);
+  assert.deepEqual([...read.ids], ['read']);
+  assert.deepEqual([...read.actions], ['read']);
+  assert.equal(read.mode, 'readonly');
+  const write = selectTools(['write'], registry, ['fixture']);
+  assert.deepEqual([...write.ids], ['write']);
+  assert.deepEqual([...write.actions], ['edit']);
+  assert.equal(write.mode, 'workspace');
+  const mcp = selectTools(['fixture.lookup'], registry, ['fixture']);
+  assert.deepEqual([...mcp.ids], ['fixture_lookup']);
+  assert.deepEqual([...mcp.actions], ['fixture_lookup']);
+  assert.equal(mcp.mode, 'workspace');
+  assert.equal(mcp.remote, true);
+  assert.throws(() => selectTools(['fixture.lookup', 'fixture_lookup'], registry, ['fixture']));
+  assert.throws(() => selectTools(['other_lookup'], registry, ['fixture']));
+  assert.throws(() => selectTools(['fixture_lookup'], registry, ['fixture', 'fixture']));
+  assert.throws(() => selectTools(['shell'], registry, ['fixture']));
+  assert.throws(() => selectTools(['unknown'], registry, ['fixture']));
+  assert.deepEqual([...selectTools([], registry, []).actions], []);
+});
+
+test('project MCP wildcard and exact action rules in native precedence order', () => {
+  const parent = [
+    { action: '*', resource: '*', effect: 'deny' },
+    { action: 'jira_*', resource: '*', effect: 'ask' },
+    { action: 'jira_get_issu?', resource: '*', effect: 'allow' },
+    { action: 'jira_update_*', resource: '*', effect: 'deny' },
+    { action: 'jira_get_issue', resource: '*', effect: 'deny' },
+  ] as const;
+  const projected = projectPermissions(new Set(['jira_get_issue', 'jira_search', 'jira_update_issue']), parent);
+  assert.equal(projected.filter((rule) => rule.action === 'jira_get_issue').at(-1)?.effect, 'deny');
+  assert.equal(projected.filter((rule) => rule.action === 'jira_search').at(-1)?.effect, 'ask');
+  assert.equal(projected.filter((rule) => rule.action === 'jira_update_issue').at(-1)?.effect, 'deny');
+  assert.ok(!projected.some((rule) => rule.action === 'jira_*'));
+});
+
+test('accept configured reasoning variants and reject invalid tool selections', () => {
+  assert.equal(parseRequest({ ...valid, model: 'p/m#high', tools: [] }).model, 'p/m#high');
+  for (const tools of ['readonly', ['read', 'read'], ['*'], ['a.b.c'], [1]]) {
+    assert.throws(() => parseRequest({ ...valid, tools }));
+  }
 });

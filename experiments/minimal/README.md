@@ -24,7 +24,7 @@ In this directory run `npm install` using Node 22 and Bun (as in the main reposi
 
 Replace the example IDs with models listed by your authenticated OpenCode installation. Configure GitHub Copilot using native OpenCode login, then select actual authorized `github-copilot/...` IDs. No credentials are read or copied by the plugin. Do not load the legacy harness simultaneously. Use the normal native primary agent. The existing repo configuration is intentionally unchanged.
 
-`experimental: true` explicitly acknowledges the unverified runtime. `models` is a unique pool of one to ten provider/model IDs. `timeoutMs` defaults to 300000 and accepts 1000–900000. No pricing or model rankings are embedded.
+`experimental: true` explicitly acknowledges the unverified runtime. `models` is a unique pool of one to ten provider/model IDs. `timeoutMs` defaults to 300000 and accepts 1000–900000. Model references can include an explicit native `#variant`, validated against the catalog. No pricing or model rankings are embedded.
 
 ## Delegate
 
@@ -32,7 +32,7 @@ Replace the example IDs with models listed by your authenticated OpenCode instal
 {
   "instructions": "Trace the retry failure and report file locations and a proposed fix. Do not edit.",
   "context": "Start with src/retry.ts and its tests.",
-  "tools": "readonly",
+  "tools": ["read"],
   "model": "provider/model-a"
 }
 ```
@@ -41,9 +41,9 @@ Direct work is the default. The model pool is exposed once in the tool schema, n
 
 ## Permissions and limits
 
-The worker starts with deny-all. Its session policy projects the parent's ordered agent and session rules onto permitted actions, preserving resource restrictions; unsupported action wildcards reject delegation. Native permission evaluation still applies. Readonly allows native read only; workspace additionally permits native edit and write (both use the edit permission). Shell, grep, glob, arbitrary MCP, Code Mode and nested delegation are excluded. Search is deferred until per-file read restrictions are verified. No shell is enabled because command side effects and cancellation must first be tested. The parent performs tests and commands.
+The worker starts with deny-all. Its session policy projects the parent's ordered agent and session rules onto permitted actions, preserving resource restrictions; action wildcards are expanded only against the selected exact actions using the pinned OpenCode matching semantics. Native permission evaluation still applies. `tools` is an exact list of native registry IDs or native qualified MCP names (`server.tool`); an empty list means no tools. The worker may select `read`, `edit`, `write`, `patch` and tools from connected MCP servers. The native `edit` action covers edit/write/patch; the execution hook restricts the individual selected leaf. MCP uses its native tool action with resource `*`; server-side authorization must enforce argument-level restrictions. MCP is treated as potentially mutating, never trusted based on a read-only annotation. Shell, grep, glob, Code Mode and nested delegation remain excluded from workers pending safe native enforcement. Use those capabilities in the primary instead. The parent performs tests and commands.
 
-Two readonly workers may run; workspace work is exclusive within this plugin instance. The tool hooks reject new non-read primary calls during delegation and reject admission while tracked non-read primary calls are active. This does not isolate separate processes, externally modified tools, long-running work that survives tool completion or other OpenCode instances. Treat the runtime and installed plugins as trusted. Do not run workspace work concurrently with external writers. The native session is retained, permissions are revoked on cleanup, and unknown cleanup quarantines further delegation until reload. The caller bounds preflight, create, prompt, progress, wait and result retrieval. Native admission may still settle after cancellation; caller-supplied session identity, worker revocation and quarantine protect against assuming cleanup succeeded. A readonly cleanup failure quarantines delegation without freezing direct work. A workspace cleanup failure retains the mutation barrier. Parent policy changes during a child are not proven to propagate. Automatic native child-to-parent completion reporting may duplicate the structured tool result; verify this before promotion.
+Two read-only or tool-less workers may run; any edit or MCP selection is exclusive within this plugin instance. The tool hooks reject new non-read primary calls during delegation and reject admission while tracked non-read primary calls are active. This does not isolate separate processes, externally modified tools, long-running work that survives tool completion or other OpenCode instances. Treat the runtime and installed plugins as trusted. Do not run workspace work concurrently with external writers. The native session is retained, permissions are revoked on cleanup, and unknown cleanup quarantines further delegation until reload. The caller bounds preflight, create, prompt, progress, wait and result retrieval. Native admission may still settle after cancellation; caller-supplied session identity, worker revocation and quarantine protect against assuming cleanup succeeded. A read-only cleanup failure quarantines delegation without freezing direct work. A mutating or MCP cleanup failure retains the mutation barrier. Cancellation of remote MCP calls cannot imply rollback; a failed remote run is quarantined. Parent policy changes during a child are not proven to propagate. Automatic native child-to-parent completion reporting may duplicate the structured tool result; verify this before promotion.
 
 ## Verification
 

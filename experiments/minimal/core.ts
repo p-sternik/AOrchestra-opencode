@@ -1,10 +1,9 @@
-export type Profile = 'readonly' | 'workspace';
+export type AdmissionMode = 'readonly' | 'workspace';
 export type Rule = { action: string; resource: string; effect: 'allow' | 'ask' | 'deny' };
-export type Request = { instructions: string; context?: string; tools: Profile; model: string };
-export const profiles = {
-  readonly: ['read'],
-  workspace: ['read', 'edit', 'write'],
-} as const;
+export type Request = { instructions: string; context?: string; tools: string[]; model: string };
+export type RegisteredTool = { id: string; name: string; options?: { namespace?: string; permission?: string } };
+export type Selection = { ids: ReadonlySet<string>; actions: ReadonlySet<string>; mode: AdmissionMode; remote: boolean };
+const nativeActions = new Map([['read', 'read'], ['edit', 'edit'], ['write', 'edit'], ['patch', 'edit']]);
 export const denyAll: Rule = { action: '*', resource: '*', effect: 'deny' };
 
 export function parseRequest(value: unknown): Request {
@@ -20,8 +19,8 @@ export function parseRequest(value: unknown): Request {
     throw new Error('INVALID_INSTRUCTIONS');
   if (context !== undefined && (typeof context !== 'string' || context.length > 24000))
     throw new Error('INVALID_CONTEXT');
-  if (tools !== 'readonly' && tools !== 'workspace') throw new Error('INVALID_PROFILE');
-  if (typeof model !== 'string' || !/^[^\s/#]+\/[^\s#]+$/.test(model))
+  if (!Array.isArray(tools) || tools.length > 32 || tools.some((tool) => typeof tool !== 'string' || !/^[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)?$/.test(tool)) || new Set(tools).size !== tools.length) throw new Error('INVALID_TOOLS');
+  if (typeof model !== 'string' || !/^[^\s/#]+\/[^\s#]+(?:#[^\s#]+)?$/.test(model))
     throw new Error('INVALID_MODEL');
   return { instructions, context, tools, model };
 }
@@ -37,7 +36,7 @@ export function parseOptions(value: unknown) {
   if (!Array.isArray(models) || !models.length || models.length > 10)
     throw new Error('INVALID_MODEL_POOL');
   const pool = models.map(
-    (model: unknown) => parseRequest({ instructions: 'validate', tools: 'readonly', model }).model,
+    (model: unknown) => parseRequest({ instructions: 'validate', tools: [], model }).model,
   );
   if (new Set(pool).size !== pool.length) throw new Error('DUPLICATE_MODEL');
   const timeoutMs: unknown = options.timeoutMs ?? 300000;
@@ -51,21 +50,52 @@ export function parseOptions(value: unknown) {
   return { models: pool, timeoutMs };
 }
 
-// Restrict, never widen, the ordered agent + session policy. Only exact action
-// names and universal '*' are supported. Resource patterns are preserved verbatim.
-// Unknown partial action patterns fail closed rather than guessing native semantics.
-export function projectPermissions(profile: Profile, parent: readonly Rule[]): Rule[] {
-  if (parent.some(({ action }) => action !== '*' && !/^[a-z0-9_-]+$/.test(action)))
-    throw new Error('UNSUPPORTED_PARENT_ACTION_PATTERN');
-  const actions = profile === 'readonly' ? ['read'] : ['read', 'edit'];
+// Match only action names, using the pinned native Wildcard.match semantics.
+// Resource evaluation, saved approvals, and managed policy stay in OpenCode.
+function matchesAction(action: string, pattern: string) {
+  let escaped = pattern.replaceAll('\\', '/').replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
+  if (escaped.endsWith(' .*')) escaped = escaped.slice(0, -3) + '( .*)?';
+  return new RegExp('^' + escaped + '$', process.platform === 'win32' ? 'si' : 's').test(action);
+}
+
+export function projectPermissions(actions: ReadonlySet<string>, parent: readonly Rule[]): Rule[] {
   const rules: Rule[] = [{ ...denyAll }];
   for (const action of actions) {
     rules.push({ action, resource: '*', effect: 'ask' });
     for (const rule of parent) {
-      if (rule.action === '*' || rule.action === action) rules.push({ ...rule, action });
+      if (matchesAction(action, rule.action)) rules.push({ ...rule, action });
     }
   }
   return rules;
+}
+
+// IDs and Code Mode qualified names are derived from the native registry, not guessed.
+// Namespaces alone are not proof of MCP origin; require a connected configured server.
+// Installed plugins are trusted, as in OpenCode itself.
+const normalize = (name: string) => name.replace(/[^a-zA-Z0-9_-]/g, '_');
+export function selectTools(requested: readonly string[], registry: readonly RegisteredTool[], servers: readonly string[]): Selection {
+  const ids = new Set<string>();
+  const actions = new Set<string>();
+  let remote = false;
+  const namespaces = servers.map(normalize);
+  for (const name of requested) {
+    const matches = registry.filter((tool) =>
+      tool.id === name || (tool.options?.namespace !== undefined && tool.options.namespace + '.' + normalize(tool.name) === name),
+    );
+    if (matches.length !== 1) throw new Error('UNKNOWN_OR_AMBIGUOUS_TOOL: ' + name);
+    const tool = matches[0];
+    const native = nativeActions.get(tool.id);
+    const namespace = tool.options?.namespace;
+    const mcp = namespace !== undefined && namespaces.filter((server) => server === namespace).length === 1 && tool.id === namespace + '_' + normalize(tool.name) && tool.options?.permission === undefined;
+    if (native && namespace === undefined && (tool.options?.permission ?? tool.id) === native) actions.add(native);
+    else if (mcp) {
+      actions.add(tool.id);
+      remote = true;
+    } else throw new Error('UNSUPPORTED_DELEGATED_TOOL: ' + name);
+    if (ids.has(tool.id)) throw new Error('DUPLICATE_TOOL: ' + name);
+    ids.add(tool.id);
+  }
+  return { ids, actions, mode: remote || actions.has('edit') ? 'workspace' : 'readonly', remote };
 }
 
 export function prompt(request: Request) {
@@ -87,9 +117,9 @@ export function status(outcome: unknown, aborted: boolean, timedOut: boolean) {
 export class Admission {
   private readers = 0;
   private writer = false;
-  private poisoned?: Profile;
+  private poisoned?: AdmissionMode;
 
-  acquire(profile: Profile) {
+  acquire(profile: AdmissionMode) {
     if (
       this.poisoned ||
       this.writer ||

@@ -5,17 +5,18 @@ import {
   denyAll,
   parseOptions,
   parseRequest,
-  profiles,
+  selectTools,
   prompt,
   projectPermissions,
   status,
-  type Profile,
+  type Selection,
 } from '../core';
 
 const worker = 'aorchestra-minimal-worker';
 const toolName = 'delegate';
 type Run = {
-  profile: Profile;
+  selection: Selection;
+  remoteStarted: boolean;
   signal: AbortSignal;
   controller: AbortController;
   owned: boolean;
@@ -49,9 +50,8 @@ export default Plugin.define({
         const run = active.get(event.sessionID);
         if (event.agent !== worker || !run?.owned || run.signal.aborted)
           throw new Error('WORKER_INACTIVE');
-        const allowed = new Set<string>(profiles[run.profile]);
         for (const name of Object.keys(event.tools))
-          if (!allowed.has(name)) delete event.tools[name];
+          if (!run.selection.ids.has(name)) delete event.tools[name];
         return;
       }
       if (!event.tools[toolName]) return;
@@ -67,9 +67,10 @@ export default Plugin.define({
           !run?.owned ||
           run.signal.aborted ||
           event.codemode ||
-          !new Set<string>(profiles[run.profile]).has(event.tool)
+          !run.selection.ids.has(event.tool)
         )
           throw new Error('WORKER_TOOL_DENIED: ' + event.tool);
+        if (run.selection.remote && !['read', 'edit', 'write', 'patch'].includes(event.tool)) run.remoteStarted = true;
         return;
       }
       // A missing tool can fail before execute.after; do not retain its call ID.
@@ -87,12 +88,11 @@ export default Plugin.define({
     await ctx.permission.hook('evaluate', (event) => {
       if (event.agent !== worker && !active.has(event.sessionID)) return;
       const run = active.get(event.sessionID);
-      const allowed = run?.profile === 'workspace' ? ['read', 'edit'] : ['read'];
       if (
         event.agent !== worker ||
         !run?.owned ||
         run.signal.aborted ||
-        !allowed.includes(event.action)
+        !run.selection.actions.has(event.action)
       )
         event.effect = 'deny';
       // Never promote ask or deny.
@@ -103,14 +103,14 @@ export default Plugin.define({
         name: toolName,
         options: { codemode: false, permission: toolName },
         description:
-          'Direct execution is the default. Delegate only for independent context, specialization or verification. Choose the least powerful profile: readonly permits read; workspace adds edit/write, not shell. Provide a concrete objective and relevant context. Verify the returned result yourself; you own the complete task.',
+          'Direct execution is the default. Delegate only for independent context, specialization or verification. Select exact native tool IDs or MCP catalog server.tool names; [] means no tools. Supported: read, edit, write, patch, connected MCP tools. Shell, search and execute stay with the primary. MCP tools may mutate remote systems. Supply a concrete objective and relevant context; verify the result yourself.',
         input: {
           type: 'object',
           additionalProperties: false,
           properties: {
             instructions: { type: 'string', minLength: 1, maxLength: 8000 },
             context: { type: 'string', maxLength: 24000 },
-            tools: { enum: ['readonly', 'workspace'] },
+            tools: { type: 'array', items: { type: 'string' }, uniqueItems: true, maxItems: 32 },
             model: { enum: config.models },
           },
           required: ['instructions', 'tools', 'model'],
@@ -136,24 +136,29 @@ export default Plugin.define({
                 item.providerID === model.providerID &&
                 item.id === model.id &&
                 (item.type === undefined || item.type === 'chat') &&
-                item.capabilities.tools,
+                (request.tools.length === 0 || item.capabilities.tools) &&
+                (model.variant === undefined || item.variants.some((variant) => variant.id === model.variant)),
             )
           )
             throw new Error('MODEL_UNAVAILABLE');
           const agent = (await call(() => ctx.agent.get({ agentID: execution.agent }, { signal })))
             .data;
           if (agent.mode === 'subagent' || agent.hidden) throw new Error('PRIMARY_ONLY');
-          const permissions = projectPermissions(request.tools, [
+          const registry = request.tools.length ? await call(() => ctx.tool.list()) : [];
+          const servers = registry.some((tool) => tool.options?.namespace && request.tools.some((name) => name === tool.id || name.startsWith(tool.options!.namespace + '.'))) ? (await call(() => ctx.mcp.list({}, { signal }))).data.filter((server) => server.status.status === 'connected').map((server) => server.name) : [];
+          const selection = selectTools(request.tools, registry, servers);
+          const permissions = projectPermissions(selection.actions, [
             ...agent.permissions,
             ...(parent.permissions ?? []),
           ]);
           if (closing || externalCalls.size) throw new Error('DELEGATION_BUSY_OR_UNSAFE');
           signal.throwIfAborted();
-          const release = admission.acquire(request.tools);
+          const release = admission.acquire(selection.mode);
           const childId = 'ses_' + crypto.randomUUID();
           // One registry owns the entire admitted lifetime, including creation and shutdown.
           const entry: Run = {
-            profile: request.tools,
+            selection,
+            remoteStarted: false,
             signal,
             controller,
             owned: false,
@@ -187,7 +192,7 @@ export default Plugin.define({
               });
               if (!owns(child)) throw new Error('SESSION_OWNERSHIP_MISMATCH');
               entry.owned = true;
-              if (child.model?.id !== model.id || child.model.providerID !== model.providerID)
+              if (child.model?.id !== model.id || child.model.providerID !== model.providerID || child.model.variant !== model.variant)
                 throw new Error('SESSION_MODEL_MISMATCH');
               await call(() =>
                 execution.progress({ title: 'AOrchestra delegation', childSessionID: childId }),
@@ -269,6 +274,8 @@ export default Plugin.define({
                   }
                 }
               }
+              // A remote tool may continue after transport cancellation. Do not claim a rollback.
+              if (entry.remoteStarted && terminal !== 'completed') errors.push('REMOTE_OUTCOME_UNCONFIRMED');
               if (errors.length)
                 error = [error, 'CLEANUP_UNCONFIRMED: ' + errors.join('; ')]
                   .filter(Boolean)

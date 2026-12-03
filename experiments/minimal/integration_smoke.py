@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -57,7 +58,9 @@ class Fixture:
                 return tool_call(data, "delegate", {
                     "instructions": "CHILD_OBJECTIVE: inspect marker.txt",
                     "context": "CHILD_CONTEXT: only marker.txt",
-                    "tools": "workspace" if self.mode in {"workspace", "timeout"} else "readonly",
+                    "tools": (["write"] if self.mode in {"workspace", "timeout"} else
+                              ["read", "fixture_mcp.lookup", "fixture_mcp_denied"] if self.mode == "mcp" else
+                              ["patch"] if self.mode == "patch" else [] if self.mode == "no-tools" else ["read"]),
                     "model": "fixture/worker",
                 })
             return {"role": "assistant", "content": "PRIMARY_OK"}
@@ -69,17 +72,42 @@ class Fixture:
             assert "CHILD_CONTEXT" in messages
             assert "PARENT_PRIVATE_MARKER" not in messages
             results = [m for m in data["messages"] if m.get("role") == "tool"]
+            if self.mode == "no-tools":
+                assert not names, names
+                return {"role": "assistant", "content": "CHILD_OK"}
+            if self.mode == "mcp":
+                assert "fixture_mcp_lookup" in names, names
+                assert "fixture_mcp_mutate" not in names and "fixture_mcp_denied" not in names, names
+                if len(results) == 0:
+                    return tool_call(data, "fixture_mcp_lookup", {"query": "probe"})
+                if len(results) == 1:
+                    assert "MCP_LOOKUP_OK" in messages
+                    return tool_call(data, "fixture_mcp_mutate", {}, offered=False)
+                if len(results) == 2:
+                    return tool_call(data, "fixture_mcp_denied", {}, offered=False)
+                assert len(results) == 3, results
+                return {"role": "assistant", "content": "CHILD_OK"}
+            if self.mode == "patch":
+                assert "patch" in names and "write" not in names and "edit" not in names, names
+                if len(results) == 0:
+                    return tool_call(data, "patch", {"patchText": "*** Begin Patch\n*** Add File: added.txt\n+patch-ok\n*** End Patch"}, suffix="_allowed")
+                if len(results) == 1:
+                    return tool_call(data, "patch", {"patchText": "*** Begin Patch\n*** Delete File: private.txt\n*** End Patch"}, suffix="_denied")
+                assert len(results) == 2, results
+                return {"role": "assistant", "content": "CHILD_OK"}
             if self.mode == "timeout":
                 assert "write" in names
                 time.sleep(4)
                 return tool_call(data, "write", {"path": "marker.txt", "content": "late-write\n"})
             if self.mode == "workspace":
-                assert {"read", "write"}.issubset(names)
+                assert names == {"write"}, names
                 if len(results) == 0:
                     return tool_call(data, "write", {"path": "marker.txt", "content": "workspace-ok\n"}, suffix="_allowed")
                 if len(results) == 1:
                     return tool_call(data, "write", {"path": "private.txt", "content": "forbidden\n"}, suffix="_denied")
-                assert len(results) == 2, results
+                if len(results) == 2:
+                    return tool_call(data, "edit", {"path": "marker.txt", "oldString": "workspace-ok", "newString": "forbidden"}, offered=False)
+                assert len(results) == 3, results
                 assert "error" in json.dumps(results[1]).lower() or "denied" in json.dumps(results[1]).lower(), results
                 return {"role": "assistant", "content": "CHILD_OK"}
             assert names.isdisjoint({"write", "edit", "patch"})
@@ -89,7 +117,7 @@ class Fixture:
                 if len(results) == 1:
                     return tool_call(data, "shell", {"command": "printf forbidden > marker.txt"}, offered=False)
                 if len(results) == 2:
-                    return tool_call(data, "delegate", {"instructions": "forbidden nested write", "tools": "workspace", "model": "fixture/worker"}, offered=False)
+                    return tool_call(data, "delegate", {"instructions": "forbidden nested write", "tools": ["write"], "model": "fixture/worker"}, offered=False)
                 if len(results) == 3:
                     return tool_call(data, "read", {"path": "marker.txt"})
                 assert len(results) == 4, results
@@ -171,6 +199,7 @@ class NativeSmoke(unittest.TestCase):
             marker.write_text("fixture-readable-marker\n")
             private = repo / "private.txt"
             private.write_text("private-original\n")
+            mcp_log = root / "mcp-calls.jsonl"
             with ThreadingHTTPServer(("127.0.0.1", 0), fixture.handler()) as server:
                 thread = threading.Thread(target=server.serve_forever, daemon=True)
                 thread.start()
@@ -188,7 +217,9 @@ class NativeSmoke(unittest.TestCase):
                             {"action": "read", "resource": "*", "effect": "allow"},
                             {"action": "delegate", "resource": "*", "effect": "allow"},
                             {"action": "edit", "resource": "*", "effect": "allow"},
-                            {"action": "edit", "resource": "private.txt", "effect": "deny"}]},
+                            {"action": "edit", "resource": "private.txt", "effect": "deny"},
+                            {"action": "fixture_mcp_*", "resource": "*", "effect": "allow"},
+                            {"action": "fixture_mcp_denied", "resource": "*", "effect": "deny"}]},
                             "title": {"model": "fixture/title"}},
                         "policies": [
                             {"action": "provider.use", "resource": "*", "effect": "deny"},
@@ -201,6 +232,8 @@ class NativeSmoke(unittest.TestCase):
                                               "limit": {"context": 32768, "output": 4096}}
                                        for name in ("primary", "worker", "title")}}},
                     }
+                    if mode == "mcp":
+                        config["mcp"] = {"servers": {"fixture_mcp": {"type": "local", "command": [sys.executable, str(Path(__file__).resolve()), "--mcp-fixture", str(mcp_log)], "protocol": "legacy", "codemode": False}}}
                     (repo / "opencode.json").write_text(json.dumps(config))
                     # Never inherit credentials or the user's configuration.
                     env = {"PATH": os.environ.get("PATH", ""), "HOME": str(root),
@@ -222,6 +255,10 @@ class NativeSmoke(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout)
             self.assertEqual(marker.read_text(), "workspace-ok\n" if mode == "workspace" else "fixture-readable-marker\n")
             self.assertEqual(private.read_text(), "private-original\n")
+            if mode == "patch":
+                self.assertEqual((repo / "added.txt").read_text(), "patch-ok\n")
+            if mode == "mcp":
+                self.assertEqual([json.loads(line)["name"] for line in mcp_log.read_text().splitlines()], ["lookup"])
             requests = fixture.requests
             self.assertTrue(any(r["model"] == "primary" for r in requests), result.stdout)
             if mode == "direct":
@@ -254,6 +291,47 @@ class NativeSmoke(unittest.TestCase):
     def test_native_timeout_prevents_late_write(self):
         self.exercise("timeout")
 
+    def test_native_mcp_selection_and_permission(self):
+        self.exercise("mcp")
+
+    def test_native_patch_scope(self):
+        self.exercise("patch")
+
+    def test_native_no_tools(self):
+        self.exercise("no-tools")
+
+
+def mcp_fixture(log):
+    """Minimal legacy stdio MCP server. Only real tools/call requests affect the log."""
+    for line in sys.stdin:
+        request = json.loads(line)
+        if "id" not in request:
+            continue
+        method = request["method"]
+        if method == "initialize":
+            result = {"protocolVersion": request["params"]["protocolVersion"],
+                      "capabilities": {"tools": {}},
+                      "serverInfo": {"name": "fixture", "version": "1.0.0"}}
+        elif method == "tools/list":
+            result = {"tools": [
+                {"name": name, "description": name,
+                 "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}}}
+                for name in ("lookup", "mutate", "denied")]}
+        elif method == "tools/call":
+            with log.open("a") as stream:
+                stream.write(json.dumps(request["params"]) + "\n")
+            result = {"content": [{"type": "text", "text": "MCP_LOOKUP_OK"}]}
+        elif method == "ping":
+            result = {}
+        else:
+            print(json.dumps({"jsonrpc": "2.0", "id": request["id"],
+                              "error": {"code": -32601, "message": "Method not found"}}), flush=True)
+            continue
+        print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
+
 
 if __name__ == "__main__":
-    unittest.main()
+    if len(sys.argv) > 1 and sys.argv[1] == "--mcp-fixture":
+        mcp_fixture(Path(sys.argv[2]))
+    else:
+        unittest.main()
