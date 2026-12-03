@@ -1,9 +1,23 @@
 export type AdmissionMode = 'readonly' | 'workspace';
 export type Rule = { action: string; resource: string; effect: 'allow' | 'ask' | 'deny' };
 export type Request = { instructions: string; context?: string; tools: string[]; model: string };
-export type RegisteredTool = { id: string; name: string; options?: { namespace?: string; permission?: string } };
-export type Selection = { ids: ReadonlySet<string>; actions: ReadonlySet<string>; mode: AdmissionMode; remote: boolean };
-const nativeActions = new Map([['read', 'read'], ['edit', 'edit'], ['write', 'edit'], ['patch', 'edit']]);
+export type RegisteredTool = {
+  id: string;
+  name: string;
+  options?: { namespace?: string; permission?: string };
+};
+export type Selection = {
+  ids: ReadonlySet<string>;
+  actions: ReadonlySet<string>;
+  mode: AdmissionMode;
+  remote: boolean;
+};
+const nativeActions = new Map([
+  ['read', 'read'],
+  ['edit', 'edit'],
+  ['write', 'edit'],
+  ['patch', 'edit'],
+]);
 export const denyAll: Rule = { action: '*', resource: '*', effect: 'deny' };
 
 export function parseRequest(value: unknown): Request {
@@ -19,7 +33,15 @@ export function parseRequest(value: unknown): Request {
     throw new Error('INVALID_INSTRUCTIONS');
   if (context !== undefined && (typeof context !== 'string' || context.length > 24000))
     throw new Error('INVALID_CONTEXT');
-  if (!Array.isArray(tools) || tools.length > 32 || tools.some((tool) => typeof tool !== 'string' || !/^[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)?$/.test(tool)) || new Set(tools).size !== tools.length) throw new Error('INVALID_TOOLS');
+  if (
+    !Array.isArray(tools) ||
+    tools.length > 32 ||
+    tools.some(
+      (tool) => typeof tool !== 'string' || !/^[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)?$/.test(tool),
+    ) ||
+    new Set(tools).size !== tools.length
+  )
+    throw new Error('INVALID_TOOLS');
   if (typeof model !== 'string' || !/^[^\s/#]+\/[^\s#]+(?:#[^\s#]+)?$/.test(model))
     throw new Error('INVALID_MODEL');
   return { instructions, context, tools, model };
@@ -53,7 +75,11 @@ export function parseOptions(value: unknown) {
 // Match only action names, using the pinned native Wildcard.match semantics.
 // Resource evaluation, saved approvals, and managed policy stay in OpenCode.
 function matchesAction(action: string, pattern: string) {
-  let escaped = pattern.replaceAll('\\', '/').replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
+  let escaped = pattern
+    .replaceAll('\\', '/')
+    .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+    .replace(/\*/g, '.*')
+    .replace(/\?/g, '.');
   if (escaped.endsWith(' .*')) escaped = escaped.slice(0, -3) + '( .*)?';
   return new RegExp('^' + escaped + '$', process.platform === 'win32' ? 'si' : 's').test(action);
 }
@@ -73,21 +99,33 @@ export function projectPermissions(actions: ReadonlySet<string>, parent: readonl
 // Namespaces alone are not proof of MCP origin; require a connected configured server.
 // Installed plugins are trusted, as in OpenCode itself.
 const normalize = (name: string) => name.replace(/[^a-zA-Z0-9_-]/g, '_');
-export function selectTools(requested: readonly string[], registry: readonly RegisteredTool[], servers: readonly string[]): Selection {
+export function selectTools(
+  requested: readonly string[],
+  registry: readonly RegisteredTool[],
+  servers: readonly string[],
+): Selection {
   const ids = new Set<string>();
   const actions = new Set<string>();
   let remote = false;
   const namespaces = servers.map(normalize);
   for (const name of requested) {
-    const matches = registry.filter((tool) =>
-      tool.id === name || (tool.options?.namespace !== undefined && tool.options.namespace + '.' + normalize(tool.name) === name),
+    const matches = registry.filter(
+      (tool) =>
+        tool.id === name ||
+        (tool.options?.namespace !== undefined &&
+          tool.options.namespace + '.' + normalize(tool.name) === name),
     );
     if (matches.length !== 1) throw new Error('UNKNOWN_OR_AMBIGUOUS_TOOL: ' + name);
     const tool = matches[0];
     const native = nativeActions.get(tool.id);
     const namespace = tool.options?.namespace;
-    const mcp = namespace !== undefined && namespaces.filter((server) => server === namespace).length === 1 && tool.id === namespace + '_' + normalize(tool.name) && tool.options?.permission === undefined;
-    if (native && namespace === undefined && (tool.options?.permission ?? tool.id) === native) actions.add(native);
+    const mcp =
+      namespace !== undefined &&
+      namespaces.filter((server) => server === namespace).length === 1 &&
+      tool.id === namespace + '_' + normalize(tool.name) &&
+      tool.options?.permission === undefined;
+    if (native && namespace === undefined && (tool.options?.permission ?? tool.id) === native)
+      actions.add(native);
     else if (mcp) {
       actions.add(tool.id);
       remote = true;

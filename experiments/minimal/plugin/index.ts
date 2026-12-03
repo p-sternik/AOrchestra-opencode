@@ -70,7 +70,8 @@ export default Plugin.define({
           !run.selection.ids.has(event.tool)
         )
           throw new Error('WORKER_TOOL_DENIED: ' + event.tool);
-        if (run.selection.remote && !['read', 'edit', 'write', 'patch'].includes(event.tool)) run.remoteStarted = true;
+        if (run.selection.remote && !['read', 'edit', 'write', 'patch'].includes(event.tool))
+          run.remoteStarted = true;
         return;
       }
       // A missing tool can fail before execute.after; do not retain its call ID.
@@ -137,7 +138,8 @@ export default Plugin.define({
                 item.id === model.id &&
                 (item.type === undefined || item.type === 'chat') &&
                 (request.tools.length === 0 || item.capabilities.tools) &&
-                (model.variant === undefined || item.variants.some((variant) => variant.id === model.variant)),
+                (model.variant === undefined ||
+                  item.variants.some((variant) => variant.id === model.variant)),
             )
           )
             throw new Error('MODEL_UNAVAILABLE');
@@ -145,7 +147,17 @@ export default Plugin.define({
             .data;
           if (agent.mode === 'subagent' || agent.hidden) throw new Error('PRIMARY_ONLY');
           const registry = request.tools.length ? await call(() => ctx.tool.list()) : [];
-          const servers = registry.some((tool) => tool.options?.namespace && request.tools.some((name) => name === tool.id || name.startsWith(tool.options!.namespace + '.'))) ? (await call(() => ctx.mcp.list({}, { signal }))).data.filter((server) => server.status.status === 'connected').map((server) => server.name) : [];
+          const servers = registry.some(
+            (tool) =>
+              tool.options?.namespace &&
+              request.tools.some(
+                (name) => name === tool.id || name.startsWith(tool.options!.namespace + '.'),
+              ),
+          )
+            ? (await call(() => ctx.mcp.list({}, { signal }))).data
+                .filter((server) => server.status.status === 'connected')
+                .map((server) => server.name)
+            : [];
           const selection = selectTools(request.tools, registry, servers);
           const permissions = projectPermissions(selection.actions, [
             ...agent.permissions,
@@ -192,7 +204,11 @@ export default Plugin.define({
               });
               if (!owns(child)) throw new Error('SESSION_OWNERSHIP_MISMATCH');
               entry.owned = true;
-              if (child.model?.id !== model.id || child.model.providerID !== model.providerID || child.model.variant !== model.variant)
+              if (
+                child.model?.id !== model.id ||
+                child.model.providerID !== model.providerID ||
+                (model.variant !== undefined && child.model.variant !== model.variant)
+              )
                 throw new Error('SESSION_MODEL_MISMATCH');
               await call(() =>
                 execution.progress({ title: 'AOrchestra delegation', childSessionID: childId }),
@@ -275,7 +291,8 @@ export default Plugin.define({
                 }
               }
               // A remote tool may continue after transport cancellation. Do not claim a rollback.
-              if (entry.remoteStarted && terminal !== 'completed') errors.push('REMOTE_OUTCOME_UNCONFIRMED');
+              if (entry.remoteStarted && terminal !== 'completed')
+                errors.push('REMOTE_OUTCOME_UNCONFIRMED');
               if (errors.length)
                 error = [error, 'CLEANUP_UNCONFIRMED: ' + errors.join('; ')]
                   .filter(Boolean)

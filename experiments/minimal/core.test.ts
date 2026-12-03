@@ -52,7 +52,11 @@ test('preserves ordered parent resource restrictions and excludes other actions'
     { action: 'read', resource: '*.env', effect: 'deny' },
   ]);
   assert.deepEqual(projectPermissions(new Set(['read', 'edit']), parent).at(-1), parent[2]);
-  assert.equal(projectPermissions(new Set(['read']), [{ action: 'r*', resource: '*', effect: 'deny' }]).at(-1)?.effect, 'deny');
+  assert.equal(
+    projectPermissions(new Set(['read']), [{ action: 'r*', resource: '*', effect: 'deny' }]).at(-1)
+      ?.effect,
+    'deny',
+  );
 });
 
 test('permission projection retains explicit denies and missing actions stay closed', () => {
@@ -201,10 +205,16 @@ test('project MCP wildcard and exact action rules in native precedence order', (
     { action: 'jira_update_*', resource: '*', effect: 'deny' },
     { action: 'jira_get_issue', resource: '*', effect: 'deny' },
   ] as const;
-  const projected = projectPermissions(new Set(['jira_get_issue', 'jira_search', 'jira_update_issue']), parent);
+  const projected = projectPermissions(
+    new Set(['jira_get_issue', 'jira_search', 'jira_update_issue']),
+    parent,
+  );
   assert.equal(projected.filter((rule) => rule.action === 'jira_get_issue').at(-1)?.effect, 'deny');
   assert.equal(projected.filter((rule) => rule.action === 'jira_search').at(-1)?.effect, 'ask');
-  assert.equal(projected.filter((rule) => rule.action === 'jira_update_issue').at(-1)?.effect, 'deny');
+  assert.equal(
+    projected.filter((rule) => rule.action === 'jira_update_issue').at(-1)?.effect,
+    'deny',
+  );
   assert.ok(!projected.some((rule) => rule.action === 'jira_*'));
 });
 

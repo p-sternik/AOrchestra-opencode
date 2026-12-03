@@ -256,9 +256,11 @@ class NativeSmoke(unittest.TestCase):
             self.assertEqual(marker.read_text(), "workspace-ok\n" if mode == "workspace" else "fixture-readable-marker\n")
             self.assertEqual(private.read_text(), "private-original\n")
             if mode == "patch":
-                self.assertEqual((repo / "added.txt").read_text(), "patch-ok\n")
+                self.assertTrue((repo / "added.txt").exists(), result.stdout)
+                self.assertEqual((repo / "added.txt").read_text(), "patch-ok\n", result.stdout)
             if mode == "mcp":
-                self.assertEqual([json.loads(line)["name"] for line in mcp_log.read_text().splitlines()], ["lookup"])
+                self.assertTrue(mcp_log.exists(), result.stdout)
+                self.assertEqual([json.loads(line)["name"] for line in mcp_log.read_text().splitlines()], ["lookup"], result.stdout)
             requests = fixture.requests
             self.assertTrue(any(r["model"] == "primary" for r in requests), result.stdout)
             if mode == "direct":
