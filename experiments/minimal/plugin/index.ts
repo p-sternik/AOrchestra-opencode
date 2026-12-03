@@ -23,7 +23,9 @@ export default Plugin.define({
       throw new Error('UNVALIDATED_OPENCODE_VERSION');
     const config = parseOptions(ctx.options);
     const admission = new Admission();
-    const active = new Map<string, { profile: Profile; controller: AbortController }>();
+    const active = new Map<string, { profile: Profile; signal: AbortSignal }>();
+    const controllers = new Set<AbortController>();
+    const externalCalls = new Set<string>();
     const pending = new Set<Promise<unknown>>();
     let closing = false;
 
@@ -40,12 +42,13 @@ export default Plugin.define({
     await ctx.session.hook('context', async (event) => {
       if (event.agent === worker) {
         const run = active.get(event.sessionID);
-        if (!run || run.controller.signal.aborted) throw new Error('WORKER_INACTIVE');
+        if (!run || run.signal.aborted) throw new Error('WORKER_INACTIVE');
         const allowed = new Set<string>(profiles[run.profile]);
         for (const name of Object.keys(event.tools))
           if (!allowed.has(name)) delete event.tools[name];
         return;
       }
+      if (!event.tools[toolName]) return;
       const parent = await ctx.session.get({ sessionID: event.sessionID });
       if (parent.parentID || closing) {
         delete event.tools[toolName];
@@ -60,22 +63,28 @@ export default Plugin.define({
     await ctx.tool.hook('execute.before', async (event) => {
       if (event.agent === worker || active.has(event.sessionID)) {
         const run = active.get(event.sessionID);
-        if (!run || run.controller.signal.aborted || event.codemode ||
+        if (!run || run.signal.aborted || event.codemode ||
             !new Set<string>(profiles[run.profile]).has(event.tool))
           throw new Error('WORKER_TOOL_DENIED: ' + event.tool);
         return;
       }
       // Prevent new local parent mutation calls during admitted delegations.
       // This is not a filesystem sandbox or a cross-process lock.
-      if (admission.active && !['read', toolName].includes(event.tool))
-        throw new Error('DELEGATION_ACTIVE: wait for delegated work');
+      if (!['read', 'grep', 'glob', toolName].includes(event.tool)) {
+        if (admission.active) throw new Error('DELEGATION_ACTIVE: wait for delegated work');
+        externalCalls.add(event.sessionID + ':' + event.id);
+      }
+    });
+
+    await ctx.tool.hook('execute.after', (event) => {
+      externalCalls.delete(event.sessionID + ':' + event.id);
     });
 
     await ctx.permission.hook('evaluate', (event) => {
       if (event.agent !== worker && !active.has(event.sessionID)) return;
       const run = active.get(event.sessionID);
       const allowed = run?.profile === 'workspace' ? ['read', 'edit'] : ['read'];
-      if (!run || run.controller.signal.aborted || !allowed.includes(event.action))
+      if (!run || run.signal.aborted || !allowed.includes(event.action))
         event.effect = 'deny';
       // Never promote ask or deny.
     });
@@ -100,8 +109,11 @@ export default Plugin.define({
             throw new Error('MODEL_UNAVAILABLE');
           const agent = (await ctx.agent.get({ agentID: execution.agent })).data;
           const permissions = projectPermissions(request.tools, [...agent.permissions, ...(parent.permissions ?? [])]);
+          if (closing || externalCalls.size) throw new Error('DELEGATION_BUSY_OR_UNSAFE');
+          execution.signal.throwIfAborted();
           const release = admission.acquire(request.tools);
           const controller = new AbortController();
+          controllers.add(controller);
           const deadline = AbortSignal.timeout(config.timeoutMs);
           const signal = AbortSignal.any([execution.signal, controller.signal, deadline]);
 
@@ -111,6 +123,7 @@ export default Plugin.define({
             let output = '';
             let outcome: unknown;
             let error: string | undefined;
+            let terminal: ReturnType<typeof status> = 'failed';
             let usage: { tokens: unknown; cost: unknown } | undefined;
             try {
               signal.throwIfAborted();
@@ -122,7 +135,7 @@ export default Plugin.define({
                 permissions,
                 title: 'AOrchestra delegation',
               });
-              active.set(child.id, { profile: request.tools, controller });
+              active.set(child.id, { profile: request.tools, signal });
               signal.throwIfAborted();
               await execution.progress({ title: 'AOrchestra delegation', childSessionID: child.id });
               await ctx.session.prompt({ sessionID: child.id, text: prompt(request), delivery: 'steer' });
@@ -139,18 +152,27 @@ export default Plugin.define({
                 : '';
               if (outcome !== 'succeeded') error = 'NATIVE_OUTCOME: ' + String(outcome);
               else if (!output.trim()) { outcome = undefined; error = 'NO_ASSISTANT_OUTPUT'; }
+              terminal = status(outcome, execution.signal.aborted || controller.signal.aborted, deadline.aborted);
             } catch (cause) {
               error = cause instanceof Error ? cause.message : String(cause);
-              outcome = undefined;
+              terminal = status(undefined, execution.signal.aborted || controller.signal.aborted, deadline.aborted);
             } finally {
               controller.abort();
               if (child) {
                 try {
                   // Revoke native permissions before interrupting. Retain the transcript.
-                  await ctx.session.update({ sessionID: child.id, permissions: [{ ...denyAll }] });
-                  await ctx.session.interrupt({ sessionID: child.id, resume: false });
                   const cleanup = AbortSignal.timeout(10000);
-                  await abortable(ctx.session.wait({ sessionID: child.id }, { signal: cleanup }), cleanup);
+                  const childId = child.id;
+                  const errors: string[] = [];
+                  try {
+                    await abortable(ctx.session.update({ sessionID: childId, permissions: [{ ...denyAll }] }, { signal: cleanup }), cleanup);
+                  } catch (cause) { errors.push('REVOKE: ' + String(cause)); }
+                  try {
+                    const interrupt = AbortSignal.timeout(10000);
+                    await abortable(ctx.session.interrupt({ sessionID: childId, resume: false }, { signal: interrupt }), interrupt);
+                    await abortable(ctx.session.wait({ sessionID: childId }, { signal: interrupt }), interrupt);
+                  } catch (cause) { errors.push('INTERRUPT: ' + String(cause)); }
+                  if (errors.length) throw new Error(errors.join('; '));
                   safe = true;
                 } catch (cause) {
                   error = [error, 'CLEANUP_UNCONFIRMED: ' + String(cause)].filter(Boolean).join('\n');
@@ -159,17 +181,18 @@ export default Plugin.define({
                 }
               }
               // Creation failure may mean an unknown server-side session; quarantine.
+              controllers.delete(controller);
               release(safe);
             }
             const result = {
               sessionId: child?.id ?? null,
-              status: safe ? status(outcome, execution.signal.aborted, deadline.aborted) : 'failed',
+              status: safe ? terminal : 'failed',
               output: output.length > 12000 ? output.slice(0, 12000) + '\n[Truncated; inspect native transcript.]' : output,
               error,
               usage,
               verified: false,
             };
-            return { content: JSON.stringify(result), metadata: { childSessionID: child?.id } };
+            return { content: JSON.stringify(result), metadata: child ? { childSessionID: child.id } : {} };
           };
           const job = run();
           pending.add(job);
@@ -181,7 +204,7 @@ export default Plugin.define({
 
     return async () => {
       closing = true;
-      for (const run of active.values()) run.controller.abort();
+      for (const controller of controllers) controller.abort();
       await Promise.allSettled(pending);
     };
   },

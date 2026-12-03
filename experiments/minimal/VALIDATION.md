@@ -2,7 +2,7 @@
 
 Date: 2026-12-03. OpenCode release: v2.4.4, commit 5b84793faccfc258d866080ae3d9bdc3586c6ae9. Existing package pins: 2.0.26.
 
-Status: **blocked**. The execution environment has Node 22.16.0 and TypeScript but no Bun, OpenCode or Docker; DNS resolution for GitHub and npm failed. No actual provider authentication or model inference was available. Static TypeScript package validation, native probes, integration tests, benchmark and formatting are not claimed passed. Do not publish or merge as production code.
+Status: **blocked**. The execution environment has Node 22.16.0 and TypeScript but no Bun, OpenCode or Docker; DNS resolution for GitHub and npm failed. No actual provider authentication or model inference was available. The dependency-free core passed strict TypeScript 5.8.3 checking and eight Node 22.16.0 unit tests. The checked core blob is aed0d613c09d760065d500e947751ed37d124a82; the checked test blob is 2bae0b50f9dba20f8e5f1400fb7a65c951411d45. Commands: `tsc --strict --noEmit --target es2022 --module esnext --moduleResolution bundler core.ts` and `node --experimental-strip-types --test core.test.ts`. Full package typecheck, lint, formatting, build, native integration and benchmark are not claimed passed. Do not publish or merge as production code.
 
 ## Required probes before promotion
 
@@ -17,4 +17,4 @@ Run on a disposable directory with native OpenCode 2.4.4, using a local determin
 7. Assert errors and token/cost reporting reflect native results. Missing metrics must not be interpreted as measured zero.
 8. Opt-in live Copilot smoke: log in with the normal OpenCode login flow, select an authorized model, configure the pool and run a single readonly delegation in a disposable repo. Verify model ID and output in native session history. Never upload auth data or raw provider headers.
 
-The native checks above are a protocol, not an implemented passing integration suite. Do not treat them as equivalent to deterministic integration tests.
+The initial executable integration smoke is `integration_smoke.py` (direct and readonly, deterministic loopback provider, isolated configuration and credentials). Run `npm run test:integration` with the exact OpenCode version installed. The fixture checks actual child model selection, supplied context, absence of the parent marker, exposed readonly tool set, native read result and parent receipt. It has not been executed against OpenCode. The remaining probes are a protocol, not an implemented passing integration suite. Do not treat tool-list assertions as adversarial write-prevention tests.

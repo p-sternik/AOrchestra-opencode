@@ -1,6 +1,14 @@
 # Comparative experiment (not executed)
 
-Use Harbor's existing OpenCode adapter and Terminal-Bench or SWE-bench deterministic verifier. Do not implement a runner. Inspect the adapter's pinned install mechanism, supported config injection and credentials first: https://github.com/harbor-framework/harbor.
+Use Harbor's existing OpenCode adapter and Terminal-Bench or SWE-bench deterministic verifier. Do not implement a runner. Source reviewed at Harbor commit [683ebdced2e5fa57d249f654efa07551e39f1267](https://github.com/harbor-framework/harbor/tree/683ebdced2e5fa57d249f654efa07551e39f1267). The separate `opencode-v2` adapter installs `@opencode/cli@VERSION`, accepts `version` and `opencode_config`, uses isolated XDG paths and supports OpenAI-compatible authorized endpoints. It does not establish a Copilot OAuth handoff; do not copy credentials into benchmark artifacts.
+
+Baseline smoke command (requires an authorized provider and a selected dataset task):
+
+```sh
+harbor run -d terminal-bench@2.0 -a opencode-v2 --ak version=2.4.4 -m "$PRIMARY_MODEL" -t "$TASK" -n 1
+```
+
+Plugin injection into the task container still requires a verified package/mount mechanism; the host-local path will not work inside Harbor's isolated environment.
 
 A: native OpenCode, no plugin. B: native primary plus fixed readonly and implementation workers, same model pool. C: minimal candidate, same primary and model pool. Keep workspace edits and tool permissions comparable between B and C; if shell or search is unavailable in C, report the mismatch or restrict B likewise. Use the same task prompt, initial state, runtime, budgets, environment and verifier. Select 10–15 tasks before viewing results; use separate development tasks. Run each configuration on each task and repeat unstable results. Keep verifier inaccessible to agent.
 

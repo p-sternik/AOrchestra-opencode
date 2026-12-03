@@ -1,0 +1,211 @@
+"""Opt-in native CLI integration smoke. No external model or account is used.
+
+The local HTTP fixture returns deterministic OpenAI-compatible responses, as
+in Harbor's opencode-v2 runtime test. OpenCode, not this fixture, executes tools.
+Requires installed OpenCode 2.4.4 and candidate npm dependencies.
+"""
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+PLUGIN = Path(__file__).parent.resolve() / "plugin"
+
+
+def find_tool(data, name):
+    return next(
+        item["function"]["name"]
+        for item in data.get("tools", [])
+        if item.get("function", {}).get("name", "").split(".")[-1] == name
+    )
+
+
+def tool_call(data, name, args):
+    return {
+        "role": "assistant", "content": None,
+        "tool_calls": [{"id": "call_" + name, "type": "function",
+                        "function": {"name": find_tool(data, name),
+                                     "arguments": json.dumps(args)}}],
+    }
+
+
+class Fixture:
+    def __init__(self, mode):
+        self.mode = mode
+        self.requests = []
+        self.errors = []
+
+    def reply(self, data):
+        model = data["model"]
+        self.requests.append(data)
+        messages = json.dumps(data.get("messages", []))
+        if model == "title":
+            return {"role": "assistant", "content": "Fixture title"}
+        if model == "primary":
+            if self.mode == "direct":
+                return {"role": "assistant", "content": "DIRECT_OK"}
+            if "call_delegate" not in messages and not any(
+                m.get("role") == "tool" for m in data["messages"]
+            ):
+                return tool_call(data, "delegate", {
+                    "instructions": "CHILD_OBJECTIVE: inspect marker.txt",
+                    "context": "CHILD_CONTEXT: only marker.txt",
+                    "tools": "readonly",
+                    "model": "fixture/worker",
+                })
+            return {"role": "assistant", "content": "PRIMARY_OK"}
+        if model == "worker":
+            names = {item["function"]["name"].split(".")[-1]
+                     for item in data.get("tools", [])}
+            assert names.isdisjoint({"write", "edit", "patch", "shell", "execute",
+                                     "delegate", "subagent", "grep", "glob"})
+            assert "CHILD_OBJECTIVE" in messages
+            assert "CHILD_CONTEXT" in messages
+            assert "PARENT_PRIVATE_MARKER" not in messages
+            if not any(m.get("role") == "tool" for m in data["messages"]):
+                return tool_call(data, "read", {"path": "marker.txt"})
+            assert "fixture-readable-marker" in messages
+            return {"role": "assistant", "content": "CHILD_OK"}
+        raise AssertionError("Unexpected model " + model)
+
+    def handler(self):
+        fixture = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                try:
+                    assert self.path == "/v1/chat/completions"
+                    assert self.headers.get("Authorization") == "Bearer synthetic-fixture"
+                    data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                    message = fixture.reply(data)
+                    finish = "tool_calls" if message.get("tool_calls") else "stop"
+                    base = {"id": "chatcmpl-fixture", "created": 1700000000,
+                            "model": data["model"]}
+                    usage = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+                    if data.get("stream"):
+                        if message.get("tool_calls"):
+                            message["tool_calls"][0]["index"] = 0
+                        chunks = [
+                            {**base, "object": "chat.completion.chunk", "choices": [
+                                {"index": 0, "delta": message, "finish_reason": None}]},
+                            {**base, "object": "chat.completion.chunk", "choices": [
+                                {"index": 0, "delta": {}, "finish_reason": finish}]},
+                            {**base, "object": "chat.completion.chunk", "choices": [], "usage": usage},
+                        ]
+                        body = ("".join("data: " + json.dumps(chunk) + "\n\n"
+                                        for chunk in chunks) + "data: [DONE]\n\n").encode()
+                        kind = "text/event-stream"
+                    else:
+                        body = json.dumps({**base, "object": "chat.completion",
+                                           "choices": [{"index": 0, "message": message,
+                                                        "finish_reason": finish}],
+                                           "usage": usage}).encode()
+                        kind = "application/json"
+                    self.send_response(200)
+                    self.send_header("Content-Type", kind)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                except Exception as error:
+                    fixture.errors.append(repr(error))
+                    self.send_error(400, "Fixture assertion failed")
+
+        return Handler
+
+
+class NativeSmoke(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        binary = os.environ.get("OPENCODE_BIN") or shutil.which("opencode2") or shutil.which("opencode")
+        if not binary:
+            raise RuntimeError("BLOCKED: install OpenCode 2.4.4 or set OPENCODE_BIN")
+        cls.binary = str(Path(binary).resolve())
+        actual = subprocess.check_output([cls.binary, "--version"], text=True, timeout=15).strip()
+        if actual.lstrip("v") != "2.4.4":
+            raise RuntimeError("BLOCKED: expected OpenCode 2.4.4, got " + actual)
+
+    def exercise(self, mode):
+        fixture = Fixture(mode)
+        with tempfile.TemporaryDirectory(prefix="aorchestra-probe-") as directory:
+            root = Path(directory)
+            repo = root / "repo"
+            repo.mkdir()
+            marker = repo / "marker.txt"
+            marker.write_text("fixture-readable-marker\n")
+            with ThreadingHTTPServer(("127.0.0.1", 0), fixture.handler()) as server:
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    config = {
+                        "model": "fixture/primary",
+                        "default_agent": "build",
+                        "warming": False,
+                        "update": "disable",
+                        "snapshots": False,
+                        "plugins": ["*", {"package": str(PLUGIN), "options": {
+                            "experimental": True, "models": ["fixture/worker"], "timeoutMs": 30000}}],
+                        "agents": {"build": {"permissions": [
+                            {"action": "*", "resource": "*", "effect": "deny"},
+                            {"action": "read", "resource": "*", "effect": "allow"},
+                            {"action": "delegate", "resource": "*", "effect": "allow"}]},
+                            "title": {"model": "fixture/title"}},
+                        "policies": [
+                            {"action": "provider.use", "resource": "*", "effect": "deny"},
+                            {"action": "provider.use", "resource": "fixture", "effect": "allow"}],
+                        "providers": {"fixture": {
+                            "package": "@opencode/ai/providers/openai-compatible",
+                            "settings": {"baseURL": f"http://127.0.0.1:{server.server_port}/v1",
+                                         "apiKey": "synthetic-fixture"},
+                            "models": {name: {"name": name, "capabilities": {"tools": True},
+                                              "limit": {"context": 32768, "output": 4096}}
+                                       for name in ("primary", "worker", "title")}}},
+                    }
+                    (repo / "opencode.json").write_text(json.dumps(config))
+                    # Never inherit credentials or the user's configuration.
+                    env = {"PATH": os.environ.get("PATH", ""), "HOME": str(root),
+                           "XDG_CONFIG_HOME": str(root / "config"),
+                           "XDG_DATA_HOME": str(root / "data"),
+                           "XDG_STATE_HOME": str(root / "state"),
+                           "XDG_CACHE_HOME": str(root / "cache"),
+                           "NO_PROXY": "127.0.0.1,localhost"}
+                    result = subprocess.run(
+                        [self.binary, "run", "--standalone", "--model=fixture/primary",
+                         "--format=json", "--auto", "--", "PARENT_PRIVATE_MARKER " + mode],
+                        cwd=repo, env=env, stdin=subprocess.DEVNULL,
+                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120,
+                    )
+                finally:
+                    server.shutdown()
+                    thread.join(timeout=5)
+            self.assertEqual(fixture.errors, [], result.stdout)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertEqual(marker.read_text(), "fixture-readable-marker\n")
+            requests = fixture.requests
+            self.assertTrue(any(r["model"] == "primary" for r in requests), result.stdout)
+            if mode == "direct":
+                self.assertIn("DIRECT_OK", result.stdout)
+                self.assertFalse(any(r["model"] == "worker" for r in requests))
+            else:
+                self.assertTrue(any(r["model"] == "worker" for r in requests), result.stdout)
+                observed = json.dumps([r for r in requests if r["model"] == "primary"])
+                self.assertIn("CHILD_OK", observed, result.stdout)
+                self.assertIn("completed", observed, result.stdout)
+                self.assertIn("sessionId", observed, result.stdout)
+
+    def test_native_direct(self):
+        self.exercise("direct")
+
+    def test_native_readonly(self):
+        self.exercise("readonly")
+
+
+if __name__ == "__main__":
+    unittest.main()

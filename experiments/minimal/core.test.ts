@@ -1,54 +1,89 @@
-import { expect, test } from 'bun:test';
-import { Admission, abortable, parseOptions, parseRequest, projectPermissions, status } from './core';
+import { strict as assert } from 'node:assert';
+import { test } from 'node:test';
+import { Admission, abortable, parseOptions, parseRequest, projectPermissions, prompt, status } from './core.ts';
 
 const valid = { instructions: 'Inspect the module', context: 'src/', model: 'provider/model', tools: 'readonly' };
+
 test('validates input without coercion or ignored fields', () => {
-  expect(parseRequest(valid)).toEqual(valid);
+  assert.deepEqual(parseRequest(valid), valid);
   for (const input of [null, [], { ...valid, tools: 'shell' }, { ...valid, model: 'unknown' }, { ...valid, context: 1 }, { ...valid, extra: true }, { ...valid, instructions: ' ' }])
-    expect(() => parseRequest(input)).toThrow();
+    assert.throws(() => parseRequest(input));
 });
+
 test('requires explicit experimental opt-in and unique models', () => {
-  expect(() => parseOptions({ models: ['p/m'] })).toThrow();
-  expect(() => parseOptions({ experimental: true, models: ['p/m', 'p/m'] })).toThrow();
-  expect(parseOptions({ experimental: true, models: ['p/m'] }).timeoutMs).toBe(300000);
+  assert.throws(() => parseOptions({ models: ['p/m'] }));
+  assert.throws(() => parseOptions({ experimental: true, models: ['p/m', 'p/m'] }));
+  assert.throws(() => parseOptions({ experimental: true, models: ['p/m'], timeoutMs: 999 }));
+  assert.equal(parseOptions({ experimental: true, models: ['p/m'] }).timeoutMs, 300000);
 });
+
 test('preserves ordered parent resource restrictions and excludes other actions', () => {
   const parent = [
     { action: '*', resource: '*', effect: 'allow' },
     { action: 'read', resource: '*.env', effect: 'deny' },
     { action: 'edit', resource: 'src/*', effect: 'ask' },
   ] as const;
-  expect(projectPermissions('readonly', parent)).toEqual([
+  assert.deepEqual(projectPermissions('readonly', parent), [
     { action: '*', resource: '*', effect: 'deny' },
     { action: 'read', resource: '*', effect: 'ask' },
     { action: 'read', resource: '*', effect: 'allow' },
     { action: 'read', resource: '*.env', effect: 'deny' },
   ]);
-  expect(projectPermissions('workspace', parent).at(-1)).toEqual(parent[2]);
-  expect(() => projectPermissions('readonly', [{ action: 'r*', resource: '*', effect: 'deny' }])).toThrow();
+  assert.deepEqual(projectPermissions('workspace', parent).at(-1), parent[2]);
+  assert.throws(() => projectPermissions('readonly', [{ action: 'r*', resource: '*', effect: 'deny' }]));
 });
+
+test('permission projection retains explicit denies and missing actions stay closed', () => {
+  const parent = [
+    { action: '*', resource: '*', effect: 'deny' },
+    { action: 'read', resource: 'src/*', effect: 'ask' },
+    { action: 'read', resource: 'src/private/*', effect: 'deny' },
+    { action: 'edit', resource: 'src/*', effect: 'allow' },
+    { action: 'edit', resource: 'src/private/*', effect: 'deny' },
+  ] as const;
+  const readonly = projectPermissions('readonly', parent);
+  assert.deepEqual(readonly.at(-1), parent[2]);
+  assert.ok(readonly.every((rule) => rule.action === '*' || rule.action === 'read'));
+  const workspace = projectPermissions('workspace', parent);
+  assert.deepEqual(workspace.at(-1), parent[4]);
+  assert.ok(workspace.every((rule) => ['*', 'read', 'edit'].includes(rule.action)));
+});
+
 test('two readers, exclusive writer, quarantine after unknown cleanup', () => {
   const admission = new Admission();
   const first = admission.acquire('readonly');
   const second = admission.acquire('readonly');
-  expect(() => admission.acquire('readonly')).toThrow();
-  expect(() => admission.acquire('workspace')).toThrow();
-  first(true); second(true);
+  assert.throws(() => admission.acquire('readonly'));
+  assert.throws(() => admission.acquire('workspace'));
+  first(true); first(true); second(true);
+  assert.equal(admission.active, false);
   const writer = admission.acquire('workspace');
-  expect(() => admission.acquire('readonly')).toThrow();
+  assert.throws(() => admission.acquire('readonly'));
   writer(false);
-  expect(() => admission.acquire('readonly')).toThrow();
+  assert.throws(() => admission.acquire('readonly'));
 });
+
 test('maps native terminal outcomes without claiming semantic success', () => {
-  expect(status('succeeded', false, false)).toBe('completed');
-  expect(status('failed', false, false)).toBe('failed');
-  expect(status(undefined, false, false)).toBe('failed');
-  expect(status('interrupted', false, false)).toBe('cancelled');
-  expect(status('succeeded', true, true)).toBe('timed_out');
+  assert.equal(status('succeeded', false, false), 'completed');
+  assert.equal(status('failed', false, false), 'failed');
+  assert.equal(status(undefined, false, false), 'failed');
+  assert.equal(status('interrupted', false, false), 'cancelled');
+  assert.equal(status('succeeded', true, true), 'timed_out');
 });
+
 test('abortable settles on cancellation even if transport never resolves', async () => {
   const controller = new AbortController();
   const task = abortable(new Promise(() => {}), controller.signal);
   controller.abort(new Error('cancelled'));
-  await expect(task).rejects.toThrow('cancelled');
+  await assert.rejects(task, /cancelled/);
+  await assert.rejects(abortable(Promise.resolve('late'), controller.signal), /cancelled/);
+  assert.equal(await abortable(Promise.resolve('done'), new AbortController().signal), 'done');
+});
+
+test('prompt contains only the supplied task and bounded context', () => {
+  const text = prompt(parseRequest(valid));
+  assert.ok(text.includes(valid.instructions));
+  assert.ok(text.includes(valid.context));
+  assert.ok(!text.includes(valid.model));
+  assert.ok(!prompt(parseRequest({ ...valid, context: undefined })).includes('Task context:'));
 });
