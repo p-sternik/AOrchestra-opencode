@@ -62,6 +62,7 @@ class Fixture:
                     "context": "CHILD_CONTEXT: only marker.txt",
                     "tools": (["write"] if self.mode in {"workspace", "timeout"} else
                               ["read", "fixture_mcp.lookup", "fixture_mcp_denied", "fixture_mcp_managed"] if self.mode == "mcp" else
+                              ["fixture_mcp_ask"] if self.mode in {"mcp-ask", "mcp-approve"} else
                               ["patch"] if self.mode == "patch" else [] if self.mode == "no-tools" else ["read"]),
                     "model": "fixture/gpt-5-worker" if self.mode == "patch" else "fixture/worker#probe" if self.mode == "variant" else "fixture/worker",
                 })
@@ -78,6 +79,16 @@ class Fixture:
                 assert data.get("temperature") == 0.123, data.get("temperature")
             if self.mode == "no-tools":
                 assert not names, names
+                return {"role": "assistant", "content": "CHILD_OK"}
+            if self.mode in {"mcp-ask", "mcp-approve"}:
+                assert names == {"fixture_mcp_ask"}, names
+                if not results:
+                    return tool_call(data, "fixture_mcp_ask", {"query": "approval-probe"})
+                assert len(results) == 1, results
+                if self.mode == "mcp-ask":
+                    assert "rejected" in messages.lower() and "MCP_LOOKUP_OK" not in messages, messages
+                else:
+                    assert "MCP_LOOKUP_OK" in messages, messages
                 return {"role": "assistant", "content": "CHILD_OK"}
             if self.mode == "mcp":
                 assert "fixture_mcp_lookup" in names, names
@@ -125,8 +136,10 @@ class Fixture:
                 if len(results) == 2:
                     return tool_call(data, "delegate", {"instructions": "forbidden nested write", "tools": ["write"], "model": "fixture/worker"}, offered=False)
                 if len(results) == 3:
+                    return tool_call(data, "execute", {"code": "return await tools.write({path: \"marker.txt\", content: \"forbidden\"})"}, offered=False)
+                if len(results) == 4:
                     return tool_call(data, "read", {"path": "marker.txt"})
-                assert len(results) == 4, results
+                assert len(results) == 5, results
             elif not results:
                 return tool_call(data, "read", {"path": "marker.txt"})
             assert "fixture-readable-marker" in messages
@@ -225,7 +238,8 @@ class NativeSmoke(unittest.TestCase):
                             {"action": "edit", "resource": "*", "effect": "allow"},
                             {"action": "edit", "resource": "private.txt", "effect": "deny"},
                             {"action": "fixture_mcp_*", "resource": "*", "effect": "allow"},
-                            {"action": "fixture_mcp_denied", "resource": "*", "effect": "deny"}]},
+                            {"action": "fixture_mcp_denied", "resource": "*", "effect": "deny"},
+                            {"action": "fixture_mcp_ask", "resource": "*", "effect": "ask"}]},
                             "title": {"model": "fixture/title"}},
                         "policies": [
                             {"action": "provider.use", "resource": "*", "effect": "deny"},
@@ -240,7 +254,7 @@ class NativeSmoke(unittest.TestCase):
                                               "variants": [{"id": "probe", "body": {"temperature": 0.123}}] if name == "worker" else []}
                                        for name in ("primary", "worker", "gpt-5-worker", "title")}}},
                     }
-                    if mode == "mcp":
+                    if mode in {"mcp", "mcp-ask", "mcp-approve"}:
                         config["mcp"] = {"servers": {"fixture_mcp": {"type": "local", "command": [sys.executable, str(Path(__file__).resolve()), "--mcp-fixture", str(mcp_log)], "protocol": "legacy", "codemode": False}}}
                     (repo / "opencode.json").write_text(json.dumps(config))
                     # Never inherit credentials or the user's configuration.
@@ -252,7 +266,7 @@ class NativeSmoke(unittest.TestCase):
                            "NO_PROXY": "127.0.0.1,localhost"}
                     result = subprocess.run(
                         [self.binary, "run", "--standalone", "--model=fixture/primary",
-                         "--format=json", "--auto", "--", "PARENT_PRIVATE_MARKER " + mode],
+                         "--format=json", *([] if mode == "mcp-ask" else ["--auto"]), "--", "PARENT_PRIVATE_MARKER " + mode],
                         cwd=repo, env=env, stdin=subprocess.DEVNULL,
                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120,
                     )
@@ -266,9 +280,12 @@ class NativeSmoke(unittest.TestCase):
             if mode == "patch":
                 self.assertTrue((repo / "added.txt").exists(), result.stdout)
                 self.assertEqual((repo / "added.txt").read_text(), "patch-ok\n", result.stdout)
-            if mode == "mcp":
+            if mode in {"mcp", "mcp-approve"}:
                 self.assertTrue(mcp_log.exists(), result.stdout)
-                self.assertEqual([json.loads(line)["name"] for line in mcp_log.read_text().splitlines()], ["lookup"], result.stdout)
+                self.assertEqual([json.loads(line)["name"] for line in mcp_log.read_text().splitlines()], ["lookup" if mode == "mcp" else "ask"], result.stdout)
+            if mode == "mcp-ask":
+                self.assertFalse(mcp_log.exists(), result.stdout)
+                self.assertIn("permission requested: fixture_mcp_ask", result.stdout)
             requests = fixture.requests
             self.assertTrue(any(r["model"] == "primary" for r in requests), result.stdout)
             if mode == "direct":
@@ -313,6 +330,12 @@ class NativeSmoke(unittest.TestCase):
     def test_native_model_variant(self):
         self.exercise("variant")
 
+    def test_native_mcp_ask_rejected_without_approval(self):
+        self.exercise("mcp-ask")
+
+    def test_native_mcp_ask_executes_after_approval(self):
+        self.exercise("mcp-approve")
+
 
 def mcp_fixture(log):
     """Minimal legacy stdio MCP server. Only real tools/call requests affect the log."""
@@ -329,7 +352,7 @@ def mcp_fixture(log):
             result = {"tools": [
                 {"name": name, "description": name,
                  "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}}}
-                for name in ("lookup", "mutate", "denied", "managed")]}
+                for name in ("lookup", "mutate", "denied", "managed", "ask")]}
         elif method == "tools/call":
             with log.open("a") as stream:
                 stream.write(json.dumps(request["params"]) + "\n")

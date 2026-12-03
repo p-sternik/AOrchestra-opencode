@@ -39,12 +39,22 @@ export default Plugin.define({
     // Observe the native catalog's rebuild; do not make a new model or routing call.
     if (config.models.length > 1) {
       await ctx.model.transform((editor) => {
-        modelHints = config.models.flatMap((id) => {
-          const ref = Model.Ref.parse(id);
-          const model = editor.get(ref.providerID, ref.id);
-          if (!model) return [];
-          return [id + ': context ' + model.limit.context + ', output ' + model.limit.output + ', tools ' + (model.capabilities.tools ? mutationTools(model).join('/') + '/read/MCP' : 'none')];
-        }).join('; ');
+        modelHints = config.models
+          .flatMap((id) => {
+            const ref = Model.Ref.parse(id);
+            const model = editor.get(ref.providerID, ref.id);
+            if (!model) return [];
+            return [
+              id +
+                ': context ' +
+                model.limit.context +
+                ', output ' +
+                model.limit.output +
+                ', tools ' +
+                (model.capabilities.tools ? mutationTools(model).join('/') + '/read/MCP' : 'none'),
+            ];
+          })
+          .join('; ');
       });
     }
 
@@ -71,7 +81,9 @@ export default Plugin.define({
       if (!event.tools[toolName]) return;
       const parent = await ctx.session.get({ sessionID: event.sessionID });
       if (parent.parentID || closing) delete event.tools[toolName];
-      else if (modelHints) event.tools[toolName].description += '\nModel catalog hints (availability checked at execution): ' + modelHints;
+      else if (modelHints)
+        event.tools[toolName].description +=
+          '\nModel catalog hints (availability checked at execution): ' + modelHints;
     });
 
     await ctx.tool.hook('execute.before', async (event) => {
@@ -119,7 +131,7 @@ export default Plugin.define({
         name: toolName,
         options: { codemode: false, permission: toolName },
         description:
-          'Direct execution is the default. Delegate only for independent context, specialization or verification. Select exact native tool IDs or MCP catalog server.tool names; [] means no tools. Supported: read, edit, write, patch, connected MCP tools. Shell, search and execute stay with the primary. MCP tools may mutate remote systems. Supply a concrete objective and relevant context; verify the result yourself.',
+          'Direct execution is the default. Batch independent native operations in the primary when available. Delegate only when context isolation, specialization or verification outweighs the handoff. Never delegate to bypass permissions. Select exact native tool IDs or MCP catalog server.tool names; [] means no tools. Supported: read, edit, write, patch, connected MCP tools. Shell, search and execute stay with the primary. MCP tools may mutate remote systems. Supply a concrete objective and relevant context; verify the result yourself.',
         input: {
           type: 'object',
           additionalProperties: false,
@@ -156,7 +168,13 @@ export default Plugin.define({
                 item.variants.some((variant) => variant.id === model.variant)),
           );
           if (!selectedModel) throw new Error('MODEL_UNAVAILABLE');
-          if (request.tools.some((name) => ['edit', 'write', 'patch'].includes(name) && !mutationTools(selectedModel).includes(name)))
+          if (
+            request.tools.some(
+              (name) =>
+                ['edit', 'write', 'patch'].includes(name) &&
+                !mutationTools(selectedModel).includes(name),
+            )
+          )
             throw new Error('MODEL_TOOL_INCOMPATIBLE: ' + mutationTools(selectedModel).join(', '));
           const agent = (await call(() => ctx.agent.get({ agentID: execution.agent }, { signal })))
             .data;

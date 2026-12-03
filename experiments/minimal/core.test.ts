@@ -231,5 +231,8 @@ test('native model-specific mutation leaves remain compatible', () => {
   assert.deepEqual(mutationTools({ id: 'alias', modelID: 'gpt-5.4' }), ['patch']);
   assert.deepEqual(mutationTools({ id: 'gpt-4.1', modelID: 'gpt-4.1' }), ['edit', 'write']);
   assert.deepEqual(mutationTools({ id: 'gpt-oss', modelID: 'gpt-oss' }), ['edit', 'write']);
-  assert.deepEqual(mutationTools({ id: 'claude-sonnet', modelID: 'claude-sonnet' }), ['edit', 'write']);
+  assert.deepEqual(mutationTools({ id: 'claude-sonnet', modelID: 'claude-sonnet' }), [
+    'edit',
+    'write',
+  ]);
 });
