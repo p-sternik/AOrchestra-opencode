@@ -11,7 +11,9 @@ export function parseRequest(value: unknown): Request {
   if (!value || typeof value !== 'object' || Array.isArray(value))
     throw new Error('INVALID_REQUEST');
   const input = Object.fromEntries(Object.entries(value));
-  if (Object.keys(input).some((key) => !['instructions', 'context', 'tools', 'model'].includes(key)))
+  if (
+    Object.keys(input).some((key) => !['instructions', 'context', 'tools', 'model'].includes(key))
+  )
     throw new Error('UNKNOWN_REQUEST_FIELD');
   const { instructions, context, tools, model } = input;
   if (typeof instructions !== 'string' || !instructions.trim() || instructions.length > 8000)
@@ -19,12 +21,14 @@ export function parseRequest(value: unknown): Request {
   if (context !== undefined && (typeof context !== 'string' || context.length > 24000))
     throw new Error('INVALID_CONTEXT');
   if (tools !== 'readonly' && tools !== 'workspace') throw new Error('INVALID_PROFILE');
-  if (typeof model !== 'string' || !/^[^\s/#]+\/[^\s#]+$/.test(model)) throw new Error('INVALID_MODEL');
+  if (typeof model !== 'string' || !/^[^\s/#]+\/[^\s#]+$/.test(model))
+    throw new Error('INVALID_MODEL');
   return { instructions, context, tools, model };
 }
 
 export function parseOptions(value: unknown) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('INVALID_OPTIONS');
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    throw new Error('INVALID_OPTIONS');
   const options = Object.fromEntries(Object.entries(value));
   if (Object.keys(options).some((key) => !['experimental', 'models', 'timeoutMs'].includes(key)))
     throw new Error('UNKNOWN_OPTION');

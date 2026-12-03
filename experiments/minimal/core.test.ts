@@ -101,8 +101,14 @@ test('abortable settles on cancellation even if transport never resolves', async
   const task = abortable(() => new Promise(() => {}), controller.signal);
   controller.abort(new Error('cancelled'));
   await assert.rejects(task, /cancelled/);
-  await assert.rejects(abortable(() => Promise.resolve('late'), controller.signal), /cancelled/);
-  assert.equal(await abortable(() => Promise.resolve('done'), new AbortController().signal), 'done');
+  await assert.rejects(
+    abortable(() => Promise.resolve('late'), controller.signal),
+    /cancelled/,
+  );
+  assert.equal(
+    await abortable(() => Promise.resolve('done'), new AbortController().signal),
+    'done',
+  );
 });
 
 test('prompt contains only the supplied task and bounded context', () => {

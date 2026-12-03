@@ -26,11 +26,11 @@ def find_tool(data, name):
     )
 
 
-def tool_call(data, name, args):
+def tool_call(data, name, args, *, offered=True, suffix=''):
     return {
         "role": "assistant", "content": None,
-        "tool_calls": [{"id": "call_" + name, "type": "function",
-                        "function": {"name": find_tool(data, name),
+        "tool_calls": [{"id": "call_" + name + suffix, "type": "function",
+                        "function": {"name": find_tool(data, name) if offered else name,
                                      "arguments": json.dumps(args)}}],
     }
 
@@ -56,19 +56,39 @@ class Fixture:
                 return tool_call(data, "delegate", {
                     "instructions": "CHILD_OBJECTIVE: inspect marker.txt",
                     "context": "CHILD_CONTEXT: only marker.txt",
-                    "tools": "readonly",
+                    "tools": "workspace" if self.mode == "workspace" else "readonly",
                     "model": "fixture/worker",
                 })
             return {"role": "assistant", "content": "PRIMARY_OK"}
         if model == "worker":
             names = {item["function"]["name"].split(".")[-1]
                      for item in data.get("tools", [])}
-            assert names.isdisjoint({"write", "edit", "patch", "shell", "execute",
-                                     "delegate", "subagent", "grep", "glob"})
+            assert names.isdisjoint({"shell", "execute", "delegate", "subagent", "grep", "glob"})
             assert "CHILD_OBJECTIVE" in messages
             assert "CHILD_CONTEXT" in messages
             assert "PARENT_PRIVATE_MARKER" not in messages
-            if not any(m.get("role") == "tool" for m in data["messages"]):
+            results = [m for m in data["messages"] if m.get("role") == "tool"]
+            if self.mode == "workspace":
+                assert {"read", "write"}.issubset(names)
+                if len(results) == 0:
+                    return tool_call(data, "write", {"path": "marker.txt", "content": "workspace-ok\n"}, suffix="_allowed")
+                if len(results) == 1:
+                    return tool_call(data, "write", {"path": "private.txt", "content": "forbidden\n"}, suffix="_denied")
+                assert len(results) == 2, results
+                assert "error" in json.dumps(results[1]).lower() or "denied" in json.dumps(results[1]).lower(), results
+                return {"role": "assistant", "content": "CHILD_OK"}
+            assert names.isdisjoint({"write", "edit", "patch"})
+            if self.mode == "readonly-deny":
+                if len(results) == 0:
+                    return tool_call(data, "write", {"path": "marker.txt", "content": "forbidden\n"}, offered=False)
+                if len(results) == 1:
+                    return tool_call(data, "shell", {"command": "printf forbidden > marker.txt"}, offered=False)
+                if len(results) == 2:
+                    return tool_call(data, "delegate", {"instructions": "forbidden nested write", "tools": "workspace", "model": "fixture/worker"}, offered=False)
+                if len(results) == 3:
+                    return tool_call(data, "read", {"path": "marker.txt"})
+                assert len(results) == 4, results
+            elif not results:
                 return tool_call(data, "read", {"path": "marker.txt"})
             assert "fixture-readable-marker" in messages
             return {"role": "assistant", "content": "CHILD_OK"}
@@ -141,6 +161,8 @@ class NativeSmoke(unittest.TestCase):
             repo.mkdir()
             marker = repo / "marker.txt"
             marker.write_text("fixture-readable-marker\n")
+            private = repo / "private.txt"
+            private.write_text("private-original\n")
             with ThreadingHTTPServer(("127.0.0.1", 0), fixture.handler()) as server:
                 thread = threading.Thread(target=server.serve_forever, daemon=True)
                 thread.start()
@@ -156,7 +178,9 @@ class NativeSmoke(unittest.TestCase):
                         "agents": {"build": {"permissions": [
                             {"action": "*", "resource": "*", "effect": "deny"},
                             {"action": "read", "resource": "*", "effect": "allow"},
-                            {"action": "delegate", "resource": "*", "effect": "allow"}]},
+                            {"action": "delegate", "resource": "*", "effect": "allow"},
+                            {"action": "edit", "resource": "*", "effect": "allow"},
+                            {"action": "edit", "resource": "private.txt", "effect": "deny"}]},
                             "title": {"model": "fixture/title"}},
                         "policies": [
                             {"action": "provider.use", "resource": "*", "effect": "deny"},
@@ -188,7 +212,8 @@ class NativeSmoke(unittest.TestCase):
                     thread.join(timeout=5)
             self.assertEqual(fixture.errors, [], result.stdout)
             self.assertEqual(result.returncode, 0, result.stdout)
-            self.assertEqual(marker.read_text(), "fixture-readable-marker\n")
+            self.assertEqual(marker.read_text(), "workspace-ok\n" if mode == "workspace" else "fixture-readable-marker\n")
+            self.assertEqual(private.read_text(), "private-original\n")
             requests = fixture.requests
             self.assertTrue(any(r["model"] == "primary" for r in requests), result.stdout)
             if mode == "direct":
@@ -206,6 +231,12 @@ class NativeSmoke(unittest.TestCase):
 
     def test_native_readonly(self):
         self.exercise("readonly")
+
+    def test_native_readonly_denies_indirect_mutation(self):
+        self.exercise("readonly-deny")
+
+    def test_native_workspace_respects_parent_policy(self):
+        self.exercise("workspace")
 
 
 if __name__ == "__main__":
