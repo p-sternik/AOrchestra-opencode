@@ -15,3 +15,7 @@ A: native OpenCode, no plugin. B: the previously validated fixed-profile PR #32 
 Collect paired task success, regressions, elapsed time, input/output/cache tokens, model usage, failed tool calls, delegation counts and native cost if comparable. Copilot premium request consumption must be measured independently; API dollar estimates are not equivalent. Report setup and prompt overhead separately. No efficacy claim until actual results.
 
 Blocked: no Harbor runtime, Docker, provider credentials or executable adapter verification. This document is a protocol, not a reproducible pinned runner configuration; select dataset version, task IDs and adapter revision only after the native gate passes. No benchmark was run.
+
+## Deterministic performance evidence
+
+CI compares pure selection and permission functions against the pinned 1bbdbef revision; the p95 is a percentile of batch means, not individual request tail latency. Native smoke additionally logs CLI elapsed milliseconds and provider request counts by role for each scenario. This includes process startup and synthetic provider work; it is not a real-model cost or latency comparison. The two-read batch scenario checks both results reach the primary, not actual execution overlap. Establish overlap from native lifecycle traces before making concurrency claims.

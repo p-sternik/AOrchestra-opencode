@@ -54,6 +54,17 @@ class Fixture:
                 delegate = next((t["function"] for t in data.get("tools", []) if t.get("function", {}).get("name") == "delegate"), None)
                 assert delegate and "fixture/gpt-5-worker" in delegate["description"] and "context 32768" in delegate["description"], delegate
                 return {"role": "assistant", "content": "DIRECT_OK"}
+            if self.mode == "batch" and "call_delegate" not in messages and not any(
+                m.get("role") == "tool" for m in data["messages"]
+            ):
+                calls = []
+                for i in range(2):
+                    calls.extend(tool_call(data, "delegate", {
+                        "instructions": "CHILD_OBJECTIVE: inspect marker.txt",
+                        "context": "CHILD_CONTEXT: only marker.txt",
+                        "tools": ["read"], "model": "fixture/worker",
+                    }, suffix="_" + str(i))["tool_calls"])
+                return {"role": "assistant", "content": None, "tool_calls": calls}
             if "call_delegate" not in messages and not any(
                 m.get("role") == "tool" for m in data["messages"]
             ):
@@ -165,7 +176,8 @@ class Fixture:
                     usage = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
                     if data.get("stream"):
                         if message.get("tool_calls"):
-                            message["tool_calls"][0]["index"] = 0
+                            for index, call in enumerate(message["tool_calls"]):
+                                call["index"] = index
                         chunks = [
                             {**base, "object": "chat.completion.chunk", "choices": [
                                 {"index": 0, "delta": message, "finish_reason": None}]},
@@ -264,12 +276,14 @@ class NativeSmoke(unittest.TestCase):
                            "XDG_STATE_HOME": str(root / "state"),
                            "XDG_CACHE_HOME": str(root / "cache"),
                            "NO_PROXY": "127.0.0.1,localhost"}
+                    started = time.monotonic()
                     result = subprocess.run(
                         [self.binary, "run", "--standalone", "--model=fixture/primary",
                          "--format=json", *([] if mode == "mcp-ask" else ["--auto"]), "--", "PARENT_PRIVATE_MARKER " + mode],
                         cwd=repo, env=env, stdin=subprocess.DEVNULL,
                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120,
                     )
+                    elapsed = time.monotonic() - started
                 finally:
                     server.shutdown()
                     thread.join(timeout=5)
@@ -287,6 +301,10 @@ class NativeSmoke(unittest.TestCase):
                 self.assertFalse(mcp_log.exists(), result.stdout)
                 self.assertIn("permission requested: fixture_mcp_ask", result.stdout)
             requests = fixture.requests
+            print(json.dumps({"scenario": mode, "cli_elapsed_ms": round(elapsed * 1000, 3),
+                              "provider_requests": len(requests),
+                              "primary_requests": sum(r["model"] == "primary" for r in requests),
+                              "worker_requests": sum(r["model"] in {"worker", "gpt-5-worker"} for r in requests)}), flush=True)
             self.assertTrue(any(r["model"] == "primary" for r in requests), result.stdout)
             if mode == "direct":
                 self.assertIn("DIRECT_OK", result.stdout)
@@ -302,12 +320,20 @@ class NativeSmoke(unittest.TestCase):
                     self.assertIn("CHILD_OK", observed, result.stdout)
                     self.assertIn("completed", observed, result.stdout)
                 self.assertIn("sessionId", observed, result.stdout)
+                if mode == "batch":
+                    primary = [r for r in requests if r["model"] == "primary"][-1]
+                    tool_results = [m for m in primary["messages"] if m.get("role") == "tool"]
+                    self.assertGreaterEqual(len(tool_results), 2, result.stdout)
+                    self.assertGreaterEqual(json.dumps(tool_results).count("CHILD_OK"), 2, result.stdout)
 
     def test_native_direct(self):
         self.exercise("direct")
 
     def test_native_readonly(self):
         self.exercise("readonly")
+
+    def test_native_batch_readonly(self):
+        self.exercise("batch")
 
     def test_native_readonly_denies_indirect_mutation(self):
         self.exercise("readonly-deny")
