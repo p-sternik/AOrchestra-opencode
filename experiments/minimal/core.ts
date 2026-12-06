@@ -109,21 +109,43 @@ export function selectTools(
   const ids = new Set<string>();
   const actions = new Set<string>();
   let remote = false;
-  const namespaces = servers.map(normalize);
+  if (!requested.length) return { ids, actions, mode: 'readonly', remote };
+  const namespaces = new Map<string, number>();
+  for (const server of servers) {
+    const name = normalize(server);
+    namespaces.set(name, (namespaces.get(name) ?? 0) + 1);
+  }
+  const wanted = new Set(requested);
+  const index = new Map<string, RegisteredTool[]>();
+  for (const tool of requested.length > 4 ? registry : []) {
+    const alias =
+      tool.options?.namespace === undefined
+        ? tool.id
+        : tool.options.namespace + '.' + normalize(tool.name);
+    for (const name of alias === tool.id ? [tool.id] : [tool.id, alias]) {
+      if (!wanted.has(name)) continue;
+      const matches = index.get(name);
+      if (matches) matches.push(tool);
+      else index.set(name, [tool]);
+    }
+  }
   for (const name of requested) {
-    const matches = registry.filter(
-      (tool) =>
-        tool.id === name ||
-        (tool.options?.namespace !== undefined &&
-          tool.options.namespace + '.' + normalize(tool.name) === name),
-    );
+    const matches =
+      requested.length > 4
+        ? (index.get(name) ?? [])
+        : registry.filter(
+            (tool) =>
+              tool.id === name ||
+              (tool.options?.namespace !== undefined &&
+                tool.options.namespace + '.' + normalize(tool.name) === name),
+          );
     if (matches.length !== 1) throw new Error('UNKNOWN_OR_AMBIGUOUS_TOOL: ' + name);
     const tool = matches[0];
     const native = nativeActions.get(tool.id);
     const namespace = tool.options?.namespace;
     const mcp =
       namespace !== undefined &&
-      namespaces.filter((server) => server === namespace).length === 1 &&
+      namespaces.get(namespace) === 1 &&
       tool.id === namespace + '_' + normalize(tool.name) &&
       tool.options?.permission === undefined;
     if (native && namespace === undefined && (tool.options?.permission ?? tool.id) === native)

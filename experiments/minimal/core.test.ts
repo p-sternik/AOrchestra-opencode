@@ -317,3 +317,42 @@ test('permission projection preserves every matching rule in original order', ()
     }
   }
 });
+
+test('tool selection fails closed on registry and normalized namespace collisions', () => {
+  const first = { id: 'mcp_get', name: 'get', options: { namespace: 'mcp' } };
+  const native = { id: 'read', name: 'read' };
+  const aliasCollision = { id: 'mcp.get', name: 'other' };
+  for (const registry of [
+    [first, first],
+    [first, aliasCollision],
+    [aliasCollision, first],
+  ]) {
+    assert.throws(() => selectTools(['mcp.get'], registry, ['mcp']), /AMBIGUOUS/);
+  }
+  assert.throws(() => selectTools(['read'], [native, native], []), /AMBIGUOUS/);
+  const normalized = { id: 'a_b_get', name: 'get', options: { namespace: 'a_b' } };
+  assert.throws(
+    () => selectTools(['a_b.get'], [normalized], ['a.b', 'a_b']),
+    /UNSUPPORTED/,
+  );
+  for (const registry of [[native, first], [first, native]]) {
+    assert.deepEqual([...selectTools(['mcp.get', 'read'], registry, ['mcp']).ids], [
+      'mcp_get',
+      'read',
+    ]);
+  }
+});
+
+test('indexed selection rejects ambiguous aliases and preserves request order', () => {
+  const registry = Array.from({ length: 8 }, (_, i) => ({
+    id: 'fixture_get_' + i,
+    name: 'get_' + i,
+    options: { namespace: 'fixture' },
+  }));
+  const requested = registry.slice(0, 5).map((tool) => tool.id).reverse();
+  assert.deepEqual([...selectTools(requested, registry, ['fixture']).ids], requested);
+  assert.throws(
+    () => selectTools(requested, [...registry, registry[0]], ['fixture']),
+    /AMBIGUOUS/,
+  );
+});
