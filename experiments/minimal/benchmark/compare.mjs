@@ -1,7 +1,18 @@
 import { strict as assert } from 'node:assert';
 import { performance } from 'node:perf_hooks';
+import { arch, cpus, platform } from 'node:os';
 import { selectTools, projectPermissions } from '../core.ts';
 import * as baseline from './baseline.ts';
+
+console.log(JSON.stringify({
+  runtime: process.version,
+  platform: platform(),
+  arch: arch(),
+  cpu: cpus()[0]?.model,
+  baseline: '1bbdbefb1cd6c102f733a06045cae442251a119e',
+  samples: 21,
+  unit: 'milliseconds per operation (batch mean)',
+}));
 
 function compare(name, before, after, iterations) {
   assert.deepEqual(after(), before(), name);
@@ -33,13 +44,13 @@ for (const size of [10, 100, 1000, 10000]) {
     name: 'get_' + i,
     options: { namespace: 'fixture' },
   }));
-  for (const count of [1, 8, 32].filter((n) => n <= size)) {
-    const names = registry.slice(-count).map((tool) => tool.id);
+  for (const count of [0, 1, 4, 5, 8, 32].filter((n) => n <= size)) {
+    const names = count ? registry.slice(-count).map((tool) => tool.id) : [];
     compare(
       'tools/' + size + '/' + count,
       () => baseline.selectTools(names, registry, ['fixture']),
       () => selectTools(names, registry, ['fixture']),
-      size >= 1000 ? 50 : 200,
+      count === 0 ? 200 : size >= 1000 ? 50 : 200,
     );
   }
 }

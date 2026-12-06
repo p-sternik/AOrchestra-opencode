@@ -161,7 +161,10 @@ export default Plugin.define({
           const [catalogResult, agentResult] = await Promise.all([
             call(() => ctx.model.list({}, { signal })),
             call(() => ctx.agent.get({ agentID: execution.agent }, { signal })),
-          ]);
+          ]).catch((cause) => {
+            controller.abort(cause);
+            throw cause;
+          });
           const catalog = catalogResult.data;
           const selectedModel = catalog.find(
             (item) =>

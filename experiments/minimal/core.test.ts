@@ -356,3 +356,54 @@ test('indexed selection rejects ambiguous aliases and preserves request order', 
     /AMBIGUOUS/,
   );
 });
+
+test('parallel reads settle on cancellation even when both transports hang', async () => {
+  const controller = new AbortController();
+  let started = 0;
+  const read = () => {
+    started++;
+    return new Promise<never>(() => {});
+  };
+  const pending = Promise.all([
+    abortable(read, controller.signal),
+    abortable(read, controller.signal),
+  ]);
+  await Promise.resolve();
+  assert.equal(started, 2);
+  const reason = new Error('preflight cancelled');
+  controller.abort(reason);
+  await assert.rejects(pending, (error) => error === reason);
+});
+
+test('abort removes the listener even if the underlying transport never settles', async () => {
+  const controller = new AbortController();
+  const signal = controller.signal;
+  let removed = 0;
+  const remove = signal.removeEventListener.bind(signal);
+  signal.removeEventListener = (...args) => {
+    removed++;
+    return remove(...args);
+  };
+  const pending = abortable(() => new Promise<never>(() => {}), signal);
+  await Promise.resolve();
+  controller.abort(new Error('cancelled'));
+  await assert.rejects(pending, /cancelled/);
+  assert.equal(removed, 1);
+});
+
+test('late transport rejection does not replace the original cancellation', async () => {
+  const controller = new AbortController();
+  let rejectTransport!: (reason: Error) => void;
+  const pending = abortable(
+    () =>
+      new Promise<never>((_, reject) => {
+        rejectTransport = reject;
+      }),
+    controller.signal,
+  );
+  await Promise.resolve();
+  const reason = new Error('cancelled');
+  controller.abort(reason);
+  rejectTransport(new Error('late transport failure'));
+  await assert.rejects(pending, (error) => error === reason);
+});
