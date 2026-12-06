@@ -331,15 +331,15 @@ test('tool selection fails closed on registry and normalized namespace collision
   }
   assert.throws(() => selectTools(['read'], [native, native], []), /AMBIGUOUS/);
   const normalized = { id: 'a_b_get', name: 'get', options: { namespace: 'a_b' } };
-  assert.throws(
-    () => selectTools(['a_b.get'], [normalized], ['a.b', 'a_b']),
-    /UNSUPPORTED/,
-  );
-  for (const registry of [[native, first], [first, native]]) {
-    assert.deepEqual([...selectTools(['mcp.get', 'read'], registry, ['mcp']).ids], [
-      'mcp_get',
-      'read',
-    ]);
+  assert.throws(() => selectTools(['a_b.get'], [normalized], ['a.b', 'a_b']), /UNSUPPORTED/);
+  for (const registry of [
+    [native, first],
+    [first, native],
+  ]) {
+    assert.deepEqual(
+      [...selectTools(['mcp.get', 'read'], registry, ['mcp']).ids],
+      ['mcp_get', 'read'],
+    );
   }
 });
 
@@ -349,12 +349,12 @@ test('indexed selection rejects ambiguous aliases and preserves request order', 
     name: 'get_' + i,
     options: { namespace: 'fixture' },
   }));
-  const requested = registry.slice(0, 5).map((tool) => tool.id).reverse();
+  const requested = registry
+    .slice(0, 5)
+    .map((tool) => tool.id)
+    .reverse();
   assert.deepEqual([...selectTools(requested, registry, ['fixture']).ids], requested);
-  assert.throws(
-    () => selectTools(requested, [...registry, registry[0]], ['fixture']),
-    /AMBIGUOUS/,
-  );
+  assert.throws(() => selectTools(requested, [...registry, registry[0]], ['fixture']), /AMBIGUOUS/);
 });
 
 test('parallel reads settle on cancellation even when both transports hang', async () => {
@@ -380,7 +380,7 @@ test('abort removes the listener even if the underlying transport never settles'
   const signal = controller.signal;
   let removed = 0;
   const remove = signal.removeEventListener.bind(signal);
-  signal.removeEventListener = (...args) => {
+  signal.removeEventListener = (...args: Parameters<typeof remove>) => {
     removed++;
     return remove(...args);
   };
