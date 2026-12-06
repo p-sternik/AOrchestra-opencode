@@ -157,7 +157,12 @@ export default Plugin.define({
           if (parent.parentID || (parent.agent !== undefined && parent.agent !== execution.agent))
             throw new Error('PRIMARY_ONLY');
           const model = Model.Ref.parse(request.model);
-          const catalog = (await call(() => ctx.model.list({}, { signal }))).data;
+          // Parent identity is checked before starting independent read-only preflight calls.
+          const [catalogResult, agentResult] = await Promise.all([
+            call(() => ctx.model.list({}, { signal })),
+            call(() => ctx.agent.get({ agentID: execution.agent }, { signal })),
+          ]);
+          const catalog = catalogResult.data;
           const selectedModel = catalog.find(
             (item) =>
               item.providerID === model.providerID &&
@@ -176,8 +181,7 @@ export default Plugin.define({
             )
           )
             throw new Error('MODEL_TOOL_INCOMPATIBLE: ' + mutationTools(selectedModel).join(', '));
-          const agent = (await call(() => ctx.agent.get({ agentID: execution.agent }, { signal })))
-            .data;
+          const agent = agentResult.data;
           if (agent.mode === 'subagent' || agent.hidden) throw new Error('PRIMARY_ONLY');
           const registry = request.tools.length ? await call(() => ctx.tool.list()) : [];
           const servers = registry.some(

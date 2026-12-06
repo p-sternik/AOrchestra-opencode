@@ -238,8 +238,8 @@ test('native model-specific mutation leaves remain compatible', () => {
 });
 
 test('reject sparse tool and model arrays at the untrusted boundary', () => {
-  assert.throws(() => parseRequest({ ...valid, tools: ['read', ,] }), /INVALID_TOOLS/);
-  assert.throws(() => parseOptions({ experimental: true, models: ['p/m', ,] }));
+  assert.throws(() => parseRequest({ ...valid, tools: Array(1) }), /INVALID_TOOLS/);
+  assert.throws(() => parseOptions({ experimental: true, models: Array(1).concat('p/m') }));
   assert.throws(() => parseOptions({ experimental: true, models: Array(1) }));
 });
 
