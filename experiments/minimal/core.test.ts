@@ -236,3 +236,84 @@ test('native model-specific mutation leaves remain compatible', () => {
     'write',
   ]);
 });
+
+test('reject sparse tool and model arrays at the untrusted boundary', () => {
+  assert.throws(() => parseRequest({ ...valid, tools: ['read', ,] }), /INVALID_TOOLS/);
+  assert.throws(() => parseOptions({ experimental: true, models: ['p/m', ,] }));
+  assert.throws(() => parseOptions({ experimental: true, models: Array(1) }));
+});
+
+test('exhaustive short admission traces preserve exclusion and quarantine', () => {
+  // 6^5 traces; the independent reference state tracks individual leases.
+  for (let trace = 0; trace < 6 ** 5; trace++) {
+    const admission = new Admission();
+    const leases: { mode: 'readonly' | 'workspace'; release: (safe: boolean) => void }[] = [];
+    let live: number[] = [];
+    let poisoned = false;
+    let unsafeWriter = false;
+    let digits = trace;
+    for (let step = 0; step < 5; step++) {
+      const op = digits % 6;
+      digits = Math.floor(digits / 6);
+      if (op < 2) {
+        const mode = op === 0 ? 'readonly' : 'workspace';
+        const allowed =
+          !poisoned &&
+          !live.some((i) => leases[i].mode === 'workspace') &&
+          (mode === 'workspace' ? live.length === 0 : live.length < 2);
+        if (allowed) {
+          const release = admission.acquire(mode);
+          live.push(leases.length);
+          leases.push({ mode, release });
+        } else assert.throws(() => admission.acquire(mode), /DELEGATION_BUSY_OR_UNSAFE/);
+      } else if (leases.length) {
+        const index = op < 4 ? 0 : leases.length - 1;
+        const safe = op % 2 === 0;
+        leases[index].release(safe);
+        if (live.includes(index)) {
+          live = live.filter((i) => i !== index);
+          if (!safe) {
+            poisoned = true;
+            unsafeWriter ||= leases[index].mode === 'workspace';
+          }
+        }
+      }
+      assert.equal(admission.active, live.length > 0 || unsafeWriter, 'trace ' + trace);
+    }
+  }
+});
+
+test('permission projection preserves every matching rule in original order', () => {
+  const effects = ['allow', 'ask', 'deny'] as const;
+  const patterns = ['*', 'read', 'r*', 'r?ad', 'edit', 'mcp_*', 'mcp_get', 'other'];
+  const actions = ['read', 'edit', 'mcp_get', 'mcp_put'];
+  const expected = [
+    [true, true, true, true],
+    [true, false, false, false],
+    [true, false, false, false],
+    [true, false, false, false],
+    [false, true, false, false],
+    [false, false, true, true],
+    [false, false, true, false],
+    [false, false, false, false],
+  ];
+  for (let a = 0; a < 16; a++) {
+    const selected = actions.filter((_, i) => a & (1 << i));
+    for (let shift = 0; shift < 3; shift++) {
+      const parent = patterns.map((action, i) => ({
+        action,
+        resource: 'resource-' + i,
+        effect: effects[(i + shift) % 3],
+      }));
+      assert.deepEqual(projectPermissions(new Set(selected), parent), [
+        { action: '*', resource: '*', effect: 'deny' },
+        ...selected.flatMap((action) => [
+          { action, resource: '*', effect: 'ask' },
+          ...parent
+            .filter((_, i) => expected[i][actions.indexOf(action)])
+            .map((rule) => ({ ...rule, action })),
+        ]),
+      ]);
+    }
+  }
+});
