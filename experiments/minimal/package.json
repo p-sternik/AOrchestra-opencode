@@ -1,0 +1,22 @@
+{
+  "name": "aorchestra-minimal-experiment",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test core.test.ts",
+    "format:check": "prettier --check core.ts core.test.ts plugin/index.ts",
+    "build": "tsc --noEmit && bun build plugin/index.ts --target=bun --packages=external --outdir=dist",
+    "benchmark": "node --experimental-strip-types benchmark/compare.mjs",
+    "test:integration": "python3 integration_smoke.py",
+    "lint": "tsc --noEmit --noUnusedLocals --noUnusedParameters"
+  },
+  "dependencies": {
+    "@opencode/plugin": "2.4.4"
+  },
+  "devDependencies": {
+    "@types/bun": "1.2.15",
+    "typescript": "5.9.3",
+    "prettier": "3.9.10"
+  }
+}
